@@ -1,2 +1,114 @@
-# Personal-TTS
-personal TTS
+# 星梦语音 TTS
+
+本地语音合成和局域网音频收发工具。Windows x64 便携目录包含 Python、Qwen3-TTS 模型、参考音色、控制面板、HTTP 服务和 stdio MCP 服务。
+
+## 快速开始
+
+1. 保留完整目录结构，双击 `打开控制面板.bat`。
+2. 在“语音合成”页点击“启动”，等待模型就绪；输入文字、选择音色后播放或保存 WAV。
+3. 在“局域网通讯”页可以独立于模型收发 WAV 和麦克风音频。接收端点击“开始接收”；发送端填写对方 IP、端口和相同配对码。
+4. 要把控制面板合成的语音发到另一台电脑，请勾选“局域网播放”，并在通讯页填写对方信息。接收端须先开启接收。
+
+参考音色放在 `voice/`：每个 `名称.wav` 需要同名 `名称.txt`，文本为音频原话、使用 UTF-8 编码。控制面板可在模型未启动时显示有效音色；添加后点击“刷新音色”。
+
+## 目录
+
+| 路径 | 用途 |
+| --- | --- |
+| `python/` | 便携 Python 运行环境 |
+| `app/panel.py` | 控制面板，含语音和通讯标签页 |
+| `app/server.py` | TTS HTTP 服务 |
+| `app/mcp_server.py` | stdio MCP 服务器 |
+| `app/lan_audio.py`、`app/lan_vendor/` | 局域网通讯及音频依赖 |
+| `models/` | TTS 模型；删除后局域网通讯仍可独立工作 |
+| `voice/` | 参考音频及对应文本 |
+| `out/`、`log/` | 输出和本次运行日志；复制给其他人前请检查内容 |
+
+## 注册 MCP
+
+MCP 服务器通过 **stdio** 运行，标准输出只用于 JSON-RPC。以软件位于 `D:\Personal-TTS` 为例，支持 stdio 的客户端可使用：
+
+```json
+{
+  "mcpServers": {
+    "xingmeng": {
+      "command": "D:\\Personal-TTS\\python\\python.exe",
+      "args": ["D:\\Personal-TTS\\app\\mcp_server.py"],
+      "env": {"PYTHONUTF8": "1"}
+    }
+  }
+}
+```
+
+各宿主的配置格式不同，以上仅是常见格式示例。复制到另一台电脑后，修改 `command` 和 `args` 为该机实际绝对路径，重新连接 MCP 客户端。MCP 的音频设备、进程和文件路径均位于运行此服务器的电脑上。
+
+不打开控制面板也可使用 MCP：客户端启动 MCP 进程后，调用 `speak`、`play` 或 `lan_send_tts` 会按需静默启动模型。由 MCP 自动启动的模型默认在最后一个操作结束后空闲 900 秒（15 分钟）关闭；生成、流式传输和其他 POST 操作期间不计为空闲。`XINGMENG_IDLE_SECONDS` 可设置秒数，`0` 表示不自动关闭；只影响按此设置启动的新模型进程。控制面板或其他方式启动的现有模型不会被 MCP 改成自动关闭。模型关闭后，下次合成会重新加载。MCP 轻量进程由客户端管理，为保持工具可调用不会因模型空闲自行退出；局域网接收不依赖模型。
+
+可选环境变量：`XINGMENG_PORT` 指定 TTS HTTP 端口；`XINGMENG_HOST` 指定 HTTP 地址（默认 `127.0.0.1`）；`XINGMENG_OUT` 指定默认输出目录；`XINGMENG_VOICE` 可指定启动音色。默认端口为 `9880`：本机若因 Windows 保留端口而返回 10013，面板和 MCP 会使用 `19880`。显式自定义端口时，请保持控制面板、服务和 MCP 配置一致。`启动.bat` 默认使用 9880，也可通过命令行传端口，例如 `启动.bat 19880`。
+
+## MCP 工具
+
+完整的逐项参数、返回字段、调用示例及 Agent 操作流程见 [MCP 使用指南](MCP使用指南.md)。以下为功能速查；使用时请以客户端发现的工具定义和实际返回为准。
+
+工具发现使用 `tools/list`，调用使用 `tools/call`。成功时内容为 JSON 文本；工具执行失败时 `isError=true`，内容是错误文本。语音合成会按需启动本机模型服务；`tts_voices` 和 `tts_refresh_voices` 在服务停止时只扫描本地，不加载模型。
+
+| 工具 | 作用和主要参数 |
+| --- | --- |
+| `tts_health` | 查看 TTS 服务是否运行、就绪及其状态；不自动启动 |
+| `tts_start` / `tts_stop` | 启动并等待就绪 / 停止本机服务；停止会中断正在进行的合成 |
+| `tts_voices` | 查询音色；离线时返回本地有效音色和跳过原因 |
+| `tts_refresh_voices` | 刷新运行中服务的音色；未启动时仅本地扫描 |
+| `tts_set_voice` | 设置服务的默认音色；必填 `voice`，服务未运行时会启动 |
+| `speak` | 合成 WAV；必填 `text`，可选 `voice`、`language`、`temperature`、`seed`、`max_steps`、`out_dir`、`filename` |
+| `play` | 合成并在服务器所在电脑的扬声器播放；必填 `text`，可选 `voice`、`language`、`temperature`、`seed` |
+| `lan_status` | 查看本机 IPv4 和本 MCP 进程管理的接收器、麦克风状态 |
+| `lan_devices` | 列出可用音频设备与编号 |
+| `lan_receive_start` / `lan_receive_stop` | 开启 / 停止本 MCP 进程的接收器；开启必填 `pairing_code`，可选 `port`、`host`、`output_device` |
+| `lan_test` | 测试对方接收端；必填 `ip`、`pairing_code`，可选 `port` |
+| `lan_send_wav` | 向对方发送本机 WAV 并等待播放完成；必填 `ip`、`pairing_code`、`file`，可选 `port` |
+| `lan_send_tts` | 合成后向对方发送；必填 `ip`、`pairing_code`、`text`，可选 `port`、`voice`、`language`、`temperature`、`seed`、`max_steps` |
+| `lan_mic_start` / `lan_mic_stop` | 开始 / 停止发送本机麦克风；开始必填 `ip`、`pairing_code`，可选 `port`、`input_device`、`duration_seconds` |
+
+局域网端口默认 `18654`。`lan_mic_start` 默认最多 60 秒，可指定 1–300 秒；返回“启动中”并不代表连接成功，请用 `lan_status` 检查。`lan_send_wav` 支持最大 32 MiB 的 WAV 文件。发送目标限局域网 IPv4。
+
+局域网接收器支持多个连接同时播放，声音会混合；单个接收器最多同时处理 32 个连接（包括测试连接），设备能力和系统资源也可能限制并发。MCP `speak` 默认使用精确到秒的文件名，重名时自动追加序号，实际文件路径以返回的 `file` 为准。
+
+控制面板的局域网流式播放会等待接收端返回播放结果；两台电脑须使用支持播放确认的新版软件。新版接收端仍支持旧版发送端和麦克风，旧版接收端无法确认新版流式播放；遇到未确认提示请更新接收端。其他 WAV 发送方式不受此变化影响。
+
+流式连接在通过验证后不会因为 10 秒没有音频而自动断开，模型生成下一段期间可以继续等待。停止接收会关闭连接；异常断网由 TCP 保活检测，具体检测时间受操作系统和网络影响。
+
+例如 MCP 客户端调用 `tools/call`：
+
+```json
+{"name":"lan_send_tts","arguments":{"ip":"192.168.1.20","port":18654,"pairing_code":"两端相同的配对码","text":"你好。","voice":"xingmeng"}}
+```
+
+先在对方控制面板开启接收并填写相同配对码。配对码用于验证，**音频内容没有加密**，仅在可信局域网使用。不要把真实配对码写进公开文档。若使用 `lan_receive_start`，接收器由 MCP 进程持有；界面接收器和 MCP 接收器相互独立，同一端口不能同时占用。MCP 重启后需重新开启其接收器。控制面板的“局域网播放”开关不改变 `speak` 或 `play` 的行为，MCP 应使用 `lan_send_tts`。
+
+## 协议和已知限制
+
+服务器使用逐行 JSON-RPC 的 stdio 传输，支持 `initialize`、`ping`、`tools/list`、`tools/call`。已实现的协商版本为 `2024-11-05`、`2025-03-26`、`2025-06-18`；客户端请求其他版本时回退到 `2025-06-18`，客户端应自行判断是否兼容。工具请求可并发处理，最多 8 个；不支持请求级取消、进度通知或 MCP 流式音频工具。HTTP `/tts/stream` 和控制面板的流式播放仍可使用。更换工具实现后需要重新连接 MCP 客户端以刷新工具列表。
+
+## 排障与测试
+
+- 启动失败：查看 `log/mcp-model.log`、`log/panel-model.log` 和 `log/engine.log`；核对模型和端口。`tts_start` 在子进程提前退出时返回错误。
+- 查不到音色：确保 WAV 和同名 TXT 同在 `voice/`，文本非空且为 UTF-8，然后调用 `tts_refresh_voices`。
+- 局域网无法连接：核对接收端已启动、IP、端口和配对码；再检查 Windows 专用网络防火墙及两端网络。对讲优先选择真实麦克风并使用耳机。
+- MCP 工具未更新：重新连接 MCP 客户端。网关自带的 `tts` 域与本服务的合成和状态功能有重叠，局域网工具属于本服务。
+- `D:\Personal-TTS` 只在本机生效；复制后请使用新路径。之前生成的 ZIP 是制作时的快照，不会自动包含后续改动。
+
+在 PowerShell 中执行离线回归测试（部分测试使用本机回环端口，不加载模型）：
+
+```powershell
+$env:PYTHONPATH = "$PWD\app"
+$env:PYTHONUTF8 = '1'
+.\python\python.exe -m unittest discover -s tests -v
+```
+
+双电脑实际对讲、网络延迟和防火墙行为需要在目标环境验证。`使用说明.txt` 提供简明入门，详细说明以本 README 和 MCP 使用指南为准。
+
+## 日志
+
+软件根目录的 `log/` 保存当前或最近一次运行的日志：`panel.log` 记录控制面板及其局域网通信，`mcp.log` 记录 MCP 工具和其局域网通信，`engine.log` 记录模型引擎，`panel-model.log` / `mcp-model.log` 记录对应方式启动的模型服务输出。每个组件启动时覆盖自己的上一份日志；其他组件的日志不会因此清空。若同一组件并行运行，后启动的实例使用带进程号的独立文件，避免覆盖正在使用的日志。`.lock` 文件用于区分并行实例。旧 `app/log/` 不自动删除。
+
+日志可能包含本机路径、IP、音色或引擎诊断信息，发送给他人前请自行检查；不会主动记录配对码。MCP 标准输出仍只用于协议，诊断也会输出到客户端的标准错误。可选环境变量 `XINGMENG_LOG_DIR` 指定日志文件夹；修改后需重启对应进程。

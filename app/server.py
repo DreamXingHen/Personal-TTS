@@ -12,7 +12,7 @@ r"""星梦语音服务 —— Qwen3-TTS 0.6B GGUF 本地 HTTP API（便携版）
   ├── models\model-base-small\   模型
   └── voice\                 音色参考：xxx.wav + 同名 xxx.txt
 """
-import os, sys, io, time, threading, re, subprocess
+import os, sys, io, time, threading, re, asyncio
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -26,6 +26,7 @@ BIN_DIR = APP_DIR / "qwen3_tts_gguf" / "inference" / "bin"
 os.environ["PATH"] = str(BIN_DIR) + os.pathsep + os.environ.get("PATH", "")
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 sys.path.insert(0, str(APP_DIR))
+sys.path.insert(0, str(APP_DIR / 'lan_vendor'))
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 import numpy as np
@@ -41,12 +42,9 @@ from qwen3_tts_gguf.inference.schema.constants import SAMPLE_RATE
 HOST = os.environ.get("XINGMENG_HOST", "127.0.0.1")
 PORT = int(os.environ.get("XINGMENG_PORT", "9880"))
 ONNX_PROVIDER = os.environ.get("XINGMENG_PROVIDER", "CPU")
-# 空闲多少秒后卸载模型（0 = 不卸载，常驻）
-IDLE_SECONDS = float(os.environ.get("XINGMENG_IDLE_SECONDS", "300"))
-# 语速倍率（1.0 = 原速；0.92 = 稍慢），用 ffmpeg atempo 后处理实现
-SPEED = float(os.environ.get("XINGMENG_SPEED", "0.92"))
-# 启动后在后台预加载并空跑一句（1=开，0=关），让第一次真实请求不用再付预热成本
-WARMUP = os.environ.get("XINGMENG_PREWARM", "1") not in ("0", "false", "False")
+IDLE_SECONDS = max(0, int(os.environ.get("XINGMENG_IDLE_SECONDS", "0")))
+_idle = {"active": 0, "last": time.monotonic()}
+_uvicorn_server = None
 
 
 def discover_voices():
@@ -62,7 +60,11 @@ def discover_voices():
         if not txt.exists():
             skipped.append(f"{wav.name}（缺同名 .txt）")
             continue
-        text = txt.read_text(encoding="utf-8-sig").strip().lstrip("\ufeff")
+        try:
+            text = txt.read_text(encoding="utf-8-sig").strip().lstrip("\ufeff")
+        except (OSError, UnicodeError):
+            skipped.append(f"{txt.name}（无法读取，请使用 UTF-8 编码）")
+            continue
         if not text:
             skipped.append(f"{txt.name}（内容为空）")
             continue
@@ -77,12 +79,10 @@ _state = {
     "engine": None,
     "stream": None,
     "voice": None,
-    "lock": threading.RLock(),
+    "lock": threading.Lock(),
     "ready": False,
     "load_seconds": 0.0,
     "requests": 0,
-    "last_used": time.time(),
-    "loaded_at": 0.0,
 }
 
 
@@ -90,7 +90,8 @@ def _gpu_used():
     try:
         import subprocess
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5,
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         return int(r.stdout.strip().splitlines()[0])
     except Exception:
         return -1
@@ -113,141 +114,79 @@ def _init_engine():
     wav, txt = VOICES[name]
     st.set_voice(wav, txt)
     _state.update(engine=eng, stream=st, voice=name, ready=True,
-                  load_seconds=time.time() - t0,
-                  loaded_at=time.time(), last_used=time.time())
+                  load_seconds=time.time() - t0)
     print(f"[启动] 引擎就绪 {time.time()-t0:.2f}s | 音色={name} | 显存 {_gpu_used()} MB", flush=True)
-    if WARMUP:
-        try:
-            tw = time.time()
-            _warm_synth(st)
-            _state["last_used"] = time.time()
-            print(f"[预热] 完成 {time.time()-tw:.2f}s | 显存 {_gpu_used()} MB", flush=True)
-        except Exception as e:
-            print(f"[预热] 失败（忽略）: {e}", flush=True)
     if SKIPPED:
         print("[提示] 以下文件被跳过：", flush=True)
         for s in SKIPPED:
             print(f"   - {s}", flush=True)
 
 
-def _ensure_engine():
-    """懒加载：首次请求时才初始化引擎；已加载则直接返回。"""
-    if _state["engine"] is not None:
-        return
-    with _state["lock"]:
-        if _state["engine"] is None:
-            print("[懒加载] 收到请求，开始加载模型…", flush=True)
-            _init_engine()
-
-
-def _apply_speed(audio, sr):
-    """用 ffmpeg atempo 调整语速（SPEED=1.0 时跳过）。"""
-    if abs(SPEED - 1.0) < 0.01:
-        return audio
-    try:
-        tmpdir = Path(os.environ.get("XINGMENG_TMP") or (ROOT / ".tmp"))
-        tmpdir.mkdir(parents=True, exist_ok=True)
-        inw = tmpdir / "spd_in.wav"
-        outw = tmpdir / "spd_out.wav"
-        sf.write(inw, audio, sr, format="WAV", subtype="PCM_16")
-        subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(inw),
-             "-filter:a", f"atempo={SPEED:.3f}", str(outw)],
-            check=True, timeout=120,
-        )
-        out, _ = sf.read(outw, dtype="float32")
-        return out
-    except Exception as e:
-        print(f"[speed] 后处理失败，按原速输出: {e}", flush=True)
-        return audio
-
-
-def _warm_synth(st):
-    """空跑一句，把 ONNX 解码器 / ffmpeg / Vulkan shader 预热掉。"""
-    cfg = TTSConfig(max_steps=64, temperature=0.6, sub_temperature=0.6,
-                    seed=1, sub_seed=2, streaming=True)
-    r = st.clone(text="你好。", language="chinese", zero_shot=False, config=cfg)
-    if r is not None and getattr(r, "audio", None) is not None:
-        _apply_speed(r.audio, SAMPLE_RATE)
-    try:
-        st.join()
-    except Exception:
-        pass
-
-
-def _idle_watcher():
-    """后台线程：空闲超过 IDLE_SECONDS 就卸载模型，释放显存/内存。"""
-    while True:
-        time.sleep(10)
-        try:
-            if IDLE_SECONDS <= 0:
-                continue
-            eng = _state.get("engine")
-            if eng is None:
-                continue
-            idle = time.time() - _state.get("last_used", time.time())
-            if idle >= IDLE_SECONDS:
-                with _state["lock"]:
-                    if _state.get("engine") is not None:
-                        print(f"[空闲] 已 {idle:.0f}s 无请求，卸载模型释放显存", flush=True)
-                        try:
-                            _state["engine"].shutdown()
-                        except Exception as e:
-                            print(f"[空闲] 卸载出错: {e}", flush=True)
-                        _state.update(engine=None, stream=None, ready=False)
-                        print(f"[空闲] 卸载完成，显存 {_gpu_used()} MB", flush=True)
-        except Exception as e:
-            print(f"[空闲] watcher 异常: {e}", flush=True)
-
-
-def _prewarm_async():
-    """启动 3 秒后在后台加载 + 预热，避免第一次真实请求付冷启动税。"""
-    time.sleep(3)
-    if not WARMUP:
-        return
-    try:
-        if _state["engine"] is None:
-            print("[预热] 后台预加载模型…", flush=True)
-            _ensure_engine()
-    except Exception as e:
-        print(f"[预热] 后台预加载失败: {e}", flush=True)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # /health 立即可用；后台预加载，首次 /tts 才不用等模型
-    threading.Thread(target=_idle_watcher, daemon=True).start()
-    if WARMUP:
-        threading.Thread(target=_prewarm_async, daemon=True).start()
-    print(f"[启动] 服务已监听（后台预热={'开' if WARMUP else '关'}，空闲 {IDLE_SECONDS:.0f}s 卸载，语速 {SPEED:.2f}）", flush=True)
-    yield
+    _init_engine()
+    _idle['last'] = time.monotonic()
+    idle_task = asyncio.create_task(_idle_watch()) if IDLE_SECONDS else None
     try:
-        if _state["engine"] is not None:
+        yield
+    finally:
+        if idle_task:
+            idle_task.cancel()
+            try:
+                await idle_task
+            except asyncio.CancelledError:
+                pass
+        try:
             _state["engine"].shutdown()
-    except Exception:
-        pass
+        except Exception:
+            pass
 
 
 app = FastAPI(title="星梦语音服务", lifespan=lifespan)
+
+async def _idle_watch():
+    while True:
+        await asyncio.sleep(min(1.0, max(0.1, IDLE_SECONDS / 5)))
+        if _idle['active'] == 0 and time.monotonic() - _idle['last'] >= IDLE_SECONDS:
+            if _uvicorn_server is not None:
+                print(f"[空闲] {IDLE_SECONDS} 秒未使用，正在关闭模型服务", flush=True)
+                _uvicorn_server.should_exit = True
+                return
+
+class ActivityMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        tracked = scope['type'] == 'http' and scope.get('method') == 'POST'
+        if tracked:
+            _idle['active'] += 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            if tracked:
+                _idle['active'] -= 1
+                _idle['last'] = time.monotonic()
+
+app.add_middleware(ActivityMiddleware)
 
 
 # ---------------- 基础接口 ----------------
 @app.get("/health")
 def health():
     return {
+        "service": "xingmeng-tts",
+        "pid": os.getpid(),
         "ready": _state["ready"],
-        "model_loaded": _state["engine"] is not None,
         "voice": _state["voice"],
         "voices": list(VOICES.keys()),
         "skipped": SKIPPED,
         "load_seconds": round(_state["load_seconds"], 2),
         "requests": _state["requests"],
-        "idle_seconds": round(time.time() - _state.get("last_used", time.time()), 1),
-        "idle_unload_seconds": IDLE_SECONDS,
-        "speed": SPEED,
         "gpu_used_mb": _gpu_used(),
         "sample_rate": SAMPLE_RATE,
         "onnx_provider": ONNX_PROVIDER,
+        "idle_timeout_seconds": IDLE_SECONDS,
     }
 
 
@@ -256,13 +195,22 @@ def voices():
     return {k: {"file": os.path.basename(v[0]), "text": v[1]} for k, v in VOICES.items()}
 
 
+@app.post("/voices/refresh")
+def refresh_voices():
+    global VOICES, SKIPPED
+    found, skipped = discover_voices()
+    with _state["lock"]:
+        VOICES, SKIPPED = found, skipped
+    return {"voices": list(found), "skipped": skipped, "voice": _state["voice"]}
+
+
 @app.post("/voice")
 def set_voice(payload: dict):
     name = (payload or {}).get("voice", "")
-    if name not in VOICES:
-        raise HTTPException(400, f"未知音色: {name}，可选 {list(VOICES)}")
-    wav, txt = VOICES[name]
     with _state["lock"]:
+        if name not in VOICES:
+            raise HTTPException(400, f"未知音色: {name}，可选 {list(VOICES)}")
+        wav, txt = VOICES[name]
         _state["stream"].set_voice(wav, txt)
         _state["voice"] = name
     return {"ok": True, "voice": name}
@@ -271,7 +219,6 @@ def set_voice(payload: dict):
 # ---------------- 合成 ----------------
 def _synthesize(text, voice=None, language="chinese", zero_shot=False,
                 temperature=0.6, seed=42, max_steps=400):
-    _ensure_engine()
     if not _state["ready"]:
         raise HTTPException(503, "引擎尚未就绪")
     text = (text or "").strip()
@@ -312,12 +259,6 @@ def _synthesize(text, voice=None, language="chinese", zero_shot=False,
             _state["stream"].join()
         except Exception:
             pass
-    audio = _apply_speed(audio, SAMPLE_RATE)
-    dur = len(audio) / SAMPLE_RATE
-    info["audio_seconds"] = round(dur, 3)
-    info["wall_seconds"] = round(time.time() - t0, 3)
-    info["rtf"] = round(info["wall_seconds"] / dur, 3) if dur else 0
-    _state["last_used"] = time.time()
     return audio, info
 
 
@@ -406,8 +347,8 @@ def tts_stream(payload: dict):
                                           zero_shot=zero_shot,
                                           temperature=temperature, seed=seed)
             except Exception as e:
-                print(f"[stream] 第{i}句失败: {e}", flush=True)
-                continue
+                print(f"[stream] 第{i + 1}句失败，终止播放: {e}", flush=True)
+                raise RuntimeError(f"第{i + 1}句合成失败，音频可能不完整") from e
             if first_ms is None:
                 first_ms = round((time.time() - t_start) * 1000, 1)
                 print(f"[stream] 首音 {first_ms}ms | 共 {len(sentences)} 句", flush=True)
@@ -428,7 +369,10 @@ def tts_stream(payload: dict):
 @app.post("/speak")
 def speak(payload: dict):
     payload = payload or {}
-    audio, info = _synthesize(payload.get("text", ""), voice=payload.get("voice"))
+    audio, info = _synthesize(payload.get("text", ""), voice=payload.get("voice"),
+                              language=payload.get("language", "chinese"),
+                              temperature=float(payload.get("temperature", 0.6)),
+                              seed=int(payload.get("seed", 42)))
     try:
         import sounddevice as sd
         sd.play(audio, SAMPLE_RATE)
@@ -477,7 +421,9 @@ async function loadInfo(){
   const h = await (await fetch('/health')).json();
   $('status').textContent = `引擎 ${h.ready?'就绪':'未就绪'} · 音色 ${h.voice} · 显存 ${h.gpu_used_mb}MB · 已处理 ${h.requests} 次`;
   const v = await (await fetch('/voices')).json();
-  $('voice').innerHTML = Object.keys(v).map(k=>`<option value="${k}">${k}</option>`).join('');
+  const chosen = $('voice').value || h.voice;
+  $('voice').replaceChildren(...Object.keys(v).map(k => new Option(k, k)));
+  if (Object.hasOwn(v, chosen)) $('voice').value = chosen;
 }
 loadInfo();
 async function synth(play){
@@ -494,6 +440,7 @@ async function synth(play){
     const url = URL.createObjectURL(blob);
     $('player').src = url;
     if(play) $('player').play();
+    else { const link = document.createElement('a'); link.href = url; link.download = 'xingmeng.wav'; link.click(); }
     $('status').textContent = `完成 · 总耗时 ${(performance.now()-t0).toFixed(0)}ms · 音频 ${r.headers.get('X-Audio-Seconds')}s · 首音 ${r.headers.get('X-First-Audio-Ms')}ms · RTF ${r.headers.get('X-Rtf')}`;
   }catch(e){ $('status').textContent = '失败: ' + e.message; }
   $('go').disabled = $('dl').disabled = $('stream').disabled = false;
@@ -561,4 +508,5 @@ if __name__ == "__main__":
     print(f"[启动] http://{HOST}:{PORT}", flush=True)
     print(f"[目录] {ROOT}", flush=True)
     print(f"[音色] {list(VOICES.keys())}", flush=True)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
+    _uvicorn_server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level="info"))
+    _uvicorn_server.run()
