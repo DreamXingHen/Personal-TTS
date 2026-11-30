@@ -1,0 +1,12 @@
+# 运行时产物
+out/
+.tmp/
+*.log
+cli-test.txt
+__pycache__/
+*.pyc
+
+# 本地大文件：模型与嵌入式运行时（GitHub 单文件 100MB 限制，不入库）
+models/
+python/
+app/qwen3_tts_gguf/inference/bin/
