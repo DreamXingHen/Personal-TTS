@@ -1,4 +1,4 @@
 @echo off
 chcp 65001 >nul
-title 星梦语音
+title Personal-TTS
 start "" "%~dp0python\pythonw.exe" "%~dp0app\panel.py"

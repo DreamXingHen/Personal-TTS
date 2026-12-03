@@ -14,7 +14,7 @@
 ## Agent 使用约定
 
 - 通过 `tools/list` 发现工具，通过客户端提供的工具调用接口传入名称和 `arguments`；文中 JSON 是 **`tools/call` 的 params 对象**，不是完整的 JSON-RPC 消息。按客户端要求构造调用，不要将这些 JSON 当 shell 命令运行。规范参见 [MCP 官方客户端指南](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-client.html)。
-- 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，对方电脑播放文字用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”开关不控制 MCP 的 `speak`、`play`。
+- 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，对方电脑播放文字用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”选项不控制 MCP 的 `speak`、`play`。
 - 选择音色前调用 `tts_voices`，使用返回的实际名称，不要假设示例名称存在。指定 `voice` 的合成会改变共享 TTS 服务当前默认音色；与界面或其他客户端共用时要考虑这个影响。
 - `lan_status` 只查看当前 MCP 进程启动的接收器和麦克风；无法反映控制面板或另一个 MCP 进程的状态。进程退出后，该进程的接收和麦克风发送会停止。控制面板和 MCP 的接收器同端口不能同时监听。
 - 工具成功返回 `isError: false`，`content` 中是 JSON 文本；失败返回 `isError: true`，文本以“调用失败：”开头，并非 JSON。未知工具等协议级错误在 JSON-RPC `error` 中。不要仅凭调用结束判断业务成功，尤其麦克风启动需要再查看状态。
@@ -69,7 +69,7 @@
 两者在服务未就绪时会尝试启动模型。`rtf` 是合成耗时与音频时长之比，较低表示更快；音频时长、延迟和耗时分别以秒、毫秒、秒计。文件返回路径位于 MCP 服务器电脑，客户端不一定能直接访问。
 
 ```json
-{"name":"speak","arguments":{"text":"你好，欢迎使用星梦语音。","voice":"实际音色名"}}
+{"name":"speak","arguments":{"text":"你好，欢迎使用Personal-TTS。","voice":"实际音色名"}}
 ```
 ```json
 {"name":"play","arguments":{"text":"这段声音在本机播放。"}}
@@ -121,7 +121,7 @@
 
 **生成本机文件**：`tts_voices` → 根据结果选音色 → `speak` → 读取返回的 `file`。无需提前调用 `tts_start`。要试听用 `play`。
 
-**合成并在另一台电脑播放**：接收端从通讯页面查看本机 IP 并开启接收，或在接收端 MCP 调用 `lan_receive_start`；发送端先 `lan_test`，再用 `lan_send_tts`。两端的配对码和端口必须一致。发送端的 `lan_status` 不代表接收端的状态。
+**合成并在另一台电脑播放**。接收端可在「设置 → 通讯设置」查看本机 IP，再到主窗口「局域网通讯」选择「接收」并启动。也可以在接收端 MCP 调用 `lan_receive_start`。发送端先调用 `lan_test`，再调用 `lan_send_tts`。两端使用相同的配对码和端口。`lan_status` 只显示调用所在 MCP 进程的状态。
 
 **仅接收，无模型**：接收端开启控制面板通讯页的接收，或通过其 MCP 的 `lan_receive_start` 开启接收。另一台电脑可以发送已有 WAV 或麦克风；要把文字转换成语音，发送端需要模型。不要在接收端启动模型。
 

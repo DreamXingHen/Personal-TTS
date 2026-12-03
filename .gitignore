@@ -10,3 +10,8 @@ __pycache__/
 models/
 python/
 app/qwen3_tts_gguf/inference/bin/
+
+# 本机日志与启动脚本备份
+/log/
+/app/log/
+/启动.bat.orig-lf

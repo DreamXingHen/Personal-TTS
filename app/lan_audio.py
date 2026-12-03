@@ -242,14 +242,14 @@ class LanWindow:
         self.inputs, self.outputs = [], []
         self.load_devices()
         row = ttk.Frame(frame); row.grid(row=5, column=0, columnspan=4, sticky='w', pady=10)
-        for name, action in [('开始接收', self.start_receive), ('停止接收', self.stop_receive), ('测试连接', self.ping), ('刷新设备', self.load_devices)]:
+        for name, action in [('测试连接', self.ping), ('刷新设备', self.load_devices)]:
             ttk.Button(row, text=name, command=action).pack(side='left', padx=3)
         row = ttk.Frame(frame); row.grid(row=6, column=0, columnspan=4, sticky='w', pady=5)
-        for name, action in [('开始讲话', self.start_live), ('停止讲话', self.stop_live), ('发送 WAV', self.file_send), ('发送试听', self.preview_send)]:
+        for name, action in [('发送 WAV', self.file_send), ('发送试听', self.preview_send)]:
             ttk.Button(row, text=name, command=action).pack(side='left', padx=3)
         ttk.Button(row, text='停止播放', command=self.stop_playback).pack(side='left', padx=3)
         ttk.Label(frame, textvariable=self.status, wraplength=540).grid(row=7, column=0, columnspan=4, sticky='w', pady=12)
-        ttk.Label(frame, text='对方填写上方本机 IP；有多个地址时请选择与对方同网段的地址。\n接收默认关闭；两端端口和配对码需一致。建议使用耳机避免回声。\n“发送试听”发送最近一次试听。音频传输未加密，请仅在可信局域网使用。', wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
+        ttk.Label(frame, text='对方填写上方本机 IP；有多个地址时请选择与对方同网段的地址。\n两端端口和配对码需一致。在主窗口的「局域网通讯」页启动或暂停。\n「发送试听」发送最近一次整句合成。音频传输未加密，请仅在可信局域网使用。', wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
 
     def refresh_local_ip(self):
         addresses = local_addresses()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""星梦语音控制面板。"""
+"""Personal-TTS控制面板。"""
 import ctypes
 from ctypes import wintypes
 import json
@@ -167,48 +167,119 @@ class Panel:
         if 'XINGMENG_PORT' not in os.environ and not get_health() and not usable_port(PORT) and not find_server_pid():
             PORT, BASE = 19880, 'http://127.0.0.1:19880'
             self.port_fallback = True
-        root.title('星梦语音 · 控制面板')
+        root.title('Personal-TTS')
         root.configure(bg=BG)
-        root.geometry('680x500')
-        root.resizable(False, False)
+        root.geometry('720x530')
+        root.minsize(620, 460)
+        style = ttk.Style(root)
+        style.theme_use('clam')
+        style.configure('TNotebook', background=BG, borderwidth=0)
+        style.configure('TNotebook.Tab', padding=(20, 10), font=FONT)
+        style.configure('TFrame', background=BG)
+        style.configure('TLabel', background=BG, foreground=FG, font=FONT)
+        style.configure('TButton', padding=(10, 6), font=FONT)
+        style.configure('TCombobox', padding=5)
+        header = tk.Frame(root, bg=BG)
+        header.pack(fill='x', padx=24, pady=(18, 8))
+        tk.Label(header, text='Personal-TTS', font=('Microsoft YaHei UI', 18, 'bold'),
+                 bg=BG, fg=FG).pack(side='left')
+        self.button(header, '设置', self.show_settings).pack(side='right')
         notebook = ttk.Notebook(root)
-        notebook.pack(fill='both', expand=True)
+        notebook.pack(fill='both', expand=True, padx=18, pady=(0, 18))
         tts = tk.Frame(notebook, bg=BG)
-        lan = ttk.Frame(notebook)
+        lan = tk.Frame(notebook, bg=BG)
         notebook.add(tts, text='语音合成')
         notebook.add(lan, text='局域网通讯')
+
+        self.settings = tk.Toplevel(root)
+        self.settings.title('设置')
+        self.settings.geometry('720x620')
+        self.settings.withdraw()
+        self.settings.protocol('WM_DELETE_WINDOW', self.settings.withdraw)
+        settings_tabs = ttk.Notebook(self.settings)
+        settings_tabs.pack(fill='both', expand=True)
+        voice_settings = tk.Frame(settings_tabs, bg=BG)
+        lan_settings = ttk.Frame(settings_tabs)
+        settings_tabs.add(voice_settings, text='语音设置')
+        settings_tabs.add(lan_settings, text='通讯设置')
         import lan_audio
-        self.lan = lan_audio.LanWindow(lan, OUT_DIR)
-        root.protocol('WM_DELETE_WINDOW', self.close)
-        tk.Label(tts, text='星梦语音', font=('Microsoft YaHei UI', 15, 'bold'), bg=BG, fg=FG).pack(anchor='w', padx=18, pady=(12, 2))
-        self.status = tk.Label(tts, text='检测中…', font=FONT, bg=BG, fg=FG, anchor='w')
-        self.status.pack(fill='x', padx=20)
-        self.details = tk.Label(tts, text='', font=FONT, bg=BG, fg=DIM, anchor='w', justify='left')
-        self.details.pack(fill='x', padx=20, pady=5)
-        if self.port_fallback:
-            tk.Label(tts, text='默认端口 9880 不可用，已使用 19880；MCP 需重启后自动适配', font=FONT, bg=BG, fg='#ffb020', anchor='w').pack(fill='x', padx=20)
-        row = tk.Frame(tts, bg=BG); row.pack(fill='x', padx=18, pady=3)
+        self.lan = lan_audio.LanWindow(lan_settings, OUT_DIR)
+        row = tk.Frame(voice_settings, bg=BG)
+        row.pack(fill='x', padx=18, pady=18)
         tk.Label(row, text='参考音色', font=FONT, bg=BG, fg=FG).pack(side='left')
         self.voice = ttk.Combobox(row, state='readonly', width=22)
         self.voice.pack(side='left', padx=8)
         self.voice['values'] = self.offline_voices
-        if self.offline_voices: self.voice.set(self.offline_voices[0])
-        self.button(row, '切换音色', self.switch_voice).pack(side='left', padx=3)
-        self.button(row, '刷新音色', self.refresh_voices).pack(side='left', padx=3)
-        self.button(row, '音色目录', lambda: self.open_dir(VOICE_DIR)).pack(side='left', padx=3)
-        tk.Label(tts, text='合成文字', font=FONT, bg=BG, fg=FG, anchor='w').pack(fill='x', padx=20, pady=(9, 2))
-        self.text = tk.Text(tts, height=4, font=FONT, bg='#181c2e', fg=FG, insertbackground=FG, relief='flat', wrap='word')
-        self.text.pack(fill='x', padx=20)
-        self.text.insert('1.0', '你好，我是星梦。这是一段试听。')
-        self.lan_playback = tk.BooleanVar(value=False)
-        tk.Checkbutton(tts, text='局域网播放（使用通讯页的对方 IP、端口和配对码）',
-                       variable=self.lan_playback, font=FONT, bg=BG, fg=FG,
-                       selectcolor='#2b3050', activebackground=BG, activeforeground=FG).pack(anchor='w', padx=20, pady=(4, 0))
-        row = tk.Frame(tts, bg=BG); row.pack(fill='x', padx=18, pady=10)
-        for label, fn in [('启动', self.do_start), ('停止', self.do_stop), ('整句播放', self.try_listen), ('流式播放', self.stream_audio), ('保存 WAV', self.save_audio), ('输出目录', lambda: self.open_dir(OUT_DIR)), ('日志目录', lambda: self.open_dir(LOG_DIR))]:
+        if self.offline_voices:
+            self.voice.set(self.offline_voices[0])
+        for label, fn in [('切换音色', self.switch_voice), ('刷新音色', self.refresh_voices),
+                          ('音色目录', lambda: self.open_dir(VOICE_DIR))]:
             self.button(row, label, fn).pack(side='left', padx=3)
-        tk.Label(tts, text='添加音色：将同名 WAV 和转写 TXT 放入音色目录，然后点“刷新音色”。', font=FONT, bg=BG, fg=DIM, anchor='w', wraplength=620, justify='left').pack(fill='x', padx=20)
+        row = tk.Frame(voice_settings, bg=BG)
+        row.pack(fill='x', padx=18)
+        ttk.Label(row, text='合成方式').pack(side='left')
+        self.synthesis_mode = ttk.Combobox(row, state='readonly', values=['流式', '整句'], width=8)
+        self.synthesis_mode.current(0)
+        self.synthesis_mode.pack(side='left', padx=8)
+        for label, fn in [('保存 WAV', self.save_audio), ('输出目录', lambda: self.open_dir(OUT_DIR)),
+                          ('日志目录', lambda: self.open_dir(LOG_DIR))]:
+            self.button(row, label, fn).pack(side='left', padx=3)
+
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.status = tk.Label(tts, text='检测中…', font=FONT, bg=BG, fg=FG, anchor='w')
+        self.status.pack(fill='x', padx=20, pady=(18, 4))
+        self.details = tk.Label(voice_settings, text='', font=FONT, bg=BG, fg=DIM,
+                                anchor='w', justify='left')
+        self.details.pack(fill='x', padx=20, pady=10)
+        tk.Label(tts, text='输入文字', font=FONT, bg=BG, fg=FG, anchor='w').pack(fill='x', padx=20, pady=(12, 6))
+        self.text = tk.Text(tts, height=7, font=('Microsoft YaHei UI', 11), bg='#1d2236',
+                            fg=FG, insertbackground=FG, relief='flat', wrap='word', padx=10, pady=10)
+        self.text.pack(fill='both', expand=True, padx=20)
+        row = tk.Frame(tts, bg=BG)
+        row.pack(fill='x', padx=20, pady=18)
+        self.lan_playback = tk.BooleanVar(value=False)
+        self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放'], width=14)
+        self.play_mode.current(0)
+        self.play_mode.pack(side='left')
+        self.play_mode.bind('<<ComboboxSelected>>', lambda event: self.lan_playback.set(self.play_mode.current() == 1))
+        self.button(row, '播放', self.play_audio).pack(side='right', padx=4)
+        self.button(row, '停止服务', self.do_stop).pack(side='right', padx=4)
+        self.button(row, '启动服务', self.do_start).pack(side='right', padx=4)
+
+        tk.Label(lan, text='通讯模式', font=('Microsoft YaHei UI', 12, 'bold'),
+                 bg=BG, fg=FG).pack(anchor='w', padx=20, pady=(24, 10))
+        self.communication_mode = ttk.Combobox(lan, state='readonly', values=['接收', '发送麦克风'], width=24)
+        self.communication_mode.current(0)
+        self.communication_mode.pack(anchor='w', padx=20)
+        row = tk.Frame(lan, bg=BG)
+        row.pack(anchor='w', padx=20, pady=18)
+        self.button(row, '启动', self.start_communication).pack(side='left', padx=(0, 8))
+        self.button(row, '暂停', self.stop_communication).pack(side='left')
+        tk.Label(lan, textvariable=self.lan.status, font=FONT, bg=BG, fg=FG,
+                 wraplength=600, justify='left').pack(anchor='w', padx=20, pady=8)
         self.refresh()
+
+    def show_settings(self):
+        self.settings.deiconify()
+        self.settings.lift()
+
+    def start_communication(self):
+        if self.communication_mode.current() == 0:
+            if self.lan.live_stop:
+                self.lan.status.set('请先暂停麦克风发送')
+                return
+            self.lan.start_receive()
+        else:
+            if self.lan.receiver:
+                self.lan.status.set('请先暂停接收')
+                return
+            self.lan.start_live()
+
+    def stop_communication(self):
+        if self.lan.live_stop:
+            self.lan.stop_live()
+        elif self.lan.receiver:
+            self.lan.stop_receive()
 
     def button(self, parent, text, command):
         def invoke():
@@ -235,7 +306,7 @@ class Panel:
                 if error:
                     self.last_error = error
                     self.status.config(text='操作失败：' + error)
-                    messagebox.showerror('星梦语音', error)
+                    messagebox.showerror('Personal-TTS', error)
                 elif done:
                     done(result)
                 self.refresh(False)
@@ -289,14 +360,14 @@ class Panel:
         self.async_call(start_service, lambda msg: self.status.config(text=msg))
 
     def do_stop(self):
-        if messagebox.askyesno('星梦语音', '停止服务？正在进行的合成会中断；之后 MCP 调用可能自动启动服务。'):
+        if messagebox.askyesno('Personal-TTS', '停止服务？正在进行的合成会中断；之后 MCP 调用可能自动启动服务。'):
             self.status.config(text='正在停止…')
             self.async_call(stop_service, lambda msg: self.status.config(text=msg))
 
     def switch_voice(self):
         selected = self.voice.get()
         if not selected:
-            messagebox.showinfo('星梦语音', '请先选择音色并启动服务。'); return
+            messagebox.showinfo('Personal-TTS', '请先选择音色并启动服务。'); return
         self.async_call(lambda: http_json('/voice', {'voice': selected}, timeout=30), lambda _: self.status.config(text='已切换音色：' + selected))
 
     def refresh_voices(self):
@@ -311,15 +382,34 @@ class Panel:
             messagebox.showinfo('音色刷新', '找到 %d 个音色。%s' % (len(result.get('voices', [])), ('\n跳过：\n' + '\n'.join(skipped)) if skipped else ''))
         self.async_call(lambda: http_json('/voices/refresh', {}, timeout=30), done)
 
-    def try_listen(self):
+    def synthesis_input(self):
+        if self.busy:
+            return None
+        if not self.ready:
+            messagebox.showinfo('Personal-TTS', '请先启动服务并等待模型就绪。', parent=self.root)
+            return None
         text, voice = self.text.get('1.0', 'end').strip(), self.voice.get()
         if not text or not voice:
-            messagebox.showinfo('星梦语音', '请填写试听文字并选择音色。'); return
+            messagebox.showinfo('Personal-TTS', '请填写文字，并在设置中选择音色。', parent=self.root)
+            return None
+        return text, voice
+
+    def play_audio(self):
+        if self.synthesis_mode.current() == 0:
+            self.stream_audio()
+        else:
+            self.try_listen()
+
+    def try_listen(self):
+        values = self.synthesis_input()
+        if values is None:
+            return
+        text, voice = values
         target = None
         if self.lan_playback.get():
             try: target = self.lan.params()
             except Exception as exc:
-                messagebox.showerror('星梦语音', '请先在局域网通讯页配置对方：%s' % exc); return
+                messagebox.showerror('Personal-TTS', '请先在设置的「通讯设置」中填写接收端：%s' % exc); return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')
             req = urllib.request.Request(BASE + '/tts', data=data, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
@@ -338,10 +428,11 @@ class Panel:
         self.async_call(work)
 
     def save_audio(self):
-        text, voice = self.text.get('1.0', 'end').strip(), self.voice.get()
-        if not text or not voice:
-            messagebox.showinfo('星梦语音', '请填写文字并选择音色。'); return
-        path = filedialog.asksaveasfilename(parent=self.root, title='保存语音', defaultextension='.wav', filetypes=[('WAV 音频', '*.wav')])
+        values = self.synthesis_input()
+        if values is None:
+            return
+        text, voice = values
+        path = filedialog.asksaveasfilename(parent=self.settings, title='保存语音', defaultextension='.wav', filetypes=[('WAV 音频', '*.wav')])
         if not path: return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')
@@ -350,17 +441,18 @@ class Panel:
                 audio = response.read()
             Path(path).write_bytes(audio)
         self.status.config(text='正在生成并保存…')
-        self.async_call(work, lambda _: messagebox.showinfo('星梦语音', '音频已保存。'))
+        self.async_call(work, lambda _: messagebox.showinfo('Personal-TTS', '音频已保存。'))
 
     def stream_audio(self):
-        text, voice = self.text.get('1.0', 'end').strip(), self.voice.get()
-        if not text or not voice:
-            messagebox.showinfo('星梦语音', '请填写文字并选择音色。'); return
+        values = self.synthesis_input()
+        if values is None:
+            return
+        text, voice = values
         target = None
         if self.lan_playback.get():
             try: target = self.lan.params()
             except Exception as exc:
-                messagebox.showerror('星梦语音', '请先在局域网通讯页配置对方：%s' % exc); return
+                messagebox.showerror('Personal-TTS', '请先在设置的「通讯设置」中填写接收端：%s' % exc); return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')
             req = urllib.request.Request(BASE + '/tts/stream', data=data, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
