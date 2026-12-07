@@ -26,8 +26,47 @@ OUT_DIR = ROOT / 'out'
 VOICE_DIR = ROOT / 'voice'
 PORT = int(os.environ.get('XINGMENG_PORT', '9880'))
 BASE = 'http://127.0.0.1:%d' % PORT
-BG, FG, DIM, ACCENT = '#0f1220', '#e8e9f3', '#8b90a8', '#5b5bd6'
+BG, SURFACE, FIELD = '#0f1220', '#181c2e', '#111525'
+FG, DIM, EDGE, ACCENT = '#e8e9f3', '#a6aec6', '#323b58', '#5459cc'
 FONT = ('Microsoft YaHei UI', 9)
+
+
+def configure_appearance(root):
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    style.configure('TFrame', background=SURFACE)
+    style.configure('TLabel', background=SURFACE, foreground=FG, font=FONT)
+    style.configure('Muted.TLabel', foreground=DIM)
+    style.configure('TSeparator', background=EDGE)
+    style.configure('TNotebook', background=BG, borderwidth=0,
+                    bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE)
+    style.configure('TNotebook.Tab', font=FONT, padding=(16, 8), background=BG,
+                    foreground=DIM, borderwidth=0, bordercolor=BG, lightcolor=BG, darkcolor=BG)
+    style.map('TNotebook.Tab', background=[('selected', '#292f4b'), ('active', SURFACE)],
+              foreground=[('selected', FG), ('active', FG)],
+              padding=[('selected', [16, 8]), ('!selected', [16, 8])],
+              lightcolor=[('selected', '#292f4b'), ('!selected', BG)],
+              expand=[('selected', [0, 0, 0, 0])])
+
+    style.configure('TButton', font=FONT, width=0, padding=(11, 6), background='#252c47', foreground=FG,
+                    bordercolor=EDGE, lightcolor='#252c47', darkcolor='#252c47', relief='flat')
+    style.map('TButton', background=[('pressed', '#354063'), ('active', '#303957')],
+              foreground=[('disabled', '#7b849e')], bordercolor=[('focus', '#8289f4')])
+    style.configure('Primary.TButton', background=ACCENT, foreground='white',
+                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.map('Primary.TButton',
+              background=[('disabled', '#252c47'), ('pressed', '#4449b6'), ('active', '#666ce0')])
+    for name in ('TEntry', 'TCombobox'):
+        style.configure(name, fieldbackground=FIELD, foreground=FG, background='#252c47',
+                        bordercolor=EDGE, lightcolor=FIELD, darkcolor=FIELD,
+                        arrowcolor=DIM, insertcolor=FG, padding=(8, 5))
+        style.map(name, fieldbackground=[('readonly', FIELD)], foreground=[('readonly', FG)],
+                  selectbackground=[('readonly', FIELD)], selectforeground=[('readonly', FG)],
+                  background=[('readonly', '#252c47'), ('active', '#303957')],
+                  bordercolor=[('focus', '#8289f4')])
+    for option, value in {'background': FIELD, 'foreground': FG, 'selectBackground': ACCENT,
+                          'selectForeground': 'white', 'font': FONT}.items():
+        root.option_add('*TCombobox*Listbox.' + option, value)
 
 def scan_local_voices(directory):
     found, skipped = [], []
@@ -159,8 +198,10 @@ class Panel:
         self.root = root
         self.busy = False
         self.ready = False
+        self.service_online = False
+        self.awaiting_health = True
+        self.health_check_id = 0
         self.last_error = None
-        self.poll_id = None
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
         global PORT, BASE
         self.port_fallback = False
@@ -169,99 +210,125 @@ class Panel:
             self.port_fallback = True
         root.title('Personal-TTS')
         root.configure(bg=BG)
-        root.geometry('720x530')
-        root.minsize(620, 460)
-        style = ttk.Style(root)
-        style.theme_use('clam')
-        style.configure('TNotebook', background=BG, borderwidth=0)
-        style.configure('TNotebook.Tab', padding=(20, 10), font=FONT)
-        style.configure('TFrame', background=BG)
-        style.configure('TLabel', background=BG, foreground=FG, font=FONT)
-        style.configure('TButton', padding=(10, 6), font=FONT)
-        style.configure('TCombobox', padding=5)
-        header = tk.Frame(root, bg=BG)
-        header.pack(fill='x', padx=24, pady=(18, 8))
-        tk.Label(header, text='Personal-TTS', font=('Microsoft YaHei UI', 18, 'bold'),
-                 bg=BG, fg=FG).pack(side='left')
-        self.button(header, '设置', self.show_settings).pack(side='right')
-        notebook = ttk.Notebook(root)
-        notebook.pack(fill='both', expand=True, padx=18, pady=(0, 18))
-        tts = tk.Frame(notebook, bg=BG)
-        lan = tk.Frame(notebook, bg=BG)
-        notebook.add(tts, text='语音合成')
-        notebook.add(lan, text='局域网通讯')
+        root.geometry('690x500')
+        root.minsize(640, 490)
+        configure_appearance(root)
 
-        self.settings = tk.Toplevel(root)
-        self.settings.title('设置')
-        self.settings.geometry('720x620')
-        self.settings.withdraw()
-        self.settings.protocol('WM_DELETE_WINDOW', self.settings.withdraw)
-        settings_tabs = ttk.Notebook(self.settings)
-        settings_tabs.pack(fill='both', expand=True)
-        voice_settings = tk.Frame(settings_tabs, bg=BG)
-        lan_settings = ttk.Frame(settings_tabs)
-        settings_tabs.add(voice_settings, text='语音设置')
-        settings_tabs.add(lan_settings, text='通讯设置')
+        header = tk.Frame(root, bg=BG)
+        header.pack(fill='x', padx=20, pady=(14, 9))
+        self.back_button = self.button(header, '← 返回', self.show_main)
+        self.title_label = tk.Label(header, text='Personal-TTS', bg=BG, fg=FG,
+                                    font=('Microsoft YaHei UI', 16, 'bold'))
+        self.title_label.pack(side='left')
+        self.settings_button = self.button(header, '设置', self.show_settings)
+        self.settings_button.pack(side='right')
+
+        body = tk.Frame(root, bg=BG)
+        body.pack(fill='both', expand=True, padx=20, pady=(0, 16))
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        self.main_tabs = ttk.Notebook(body)
+        tts = ttk.Frame(self.main_tabs, padding=18)
+        lan = ttk.Frame(self.main_tabs, padding=18)
+        self.main_tabs.add(tts, text='语音合成')
+        self.main_tabs.add(lan, text='局域网通讯')
+
+        self.settings = ttk.Notebook(body)
+        voice_settings = ttk.Frame(self.settings, padding=18)
+        lan_settings = ttk.Frame(self.settings)
+        self.settings.add(voice_settings, text='语音设置')
+        self.settings.add(lan_settings, text='通讯设置')
         import lan_audio
         self.lan = lan_audio.LanWindow(lan_settings, OUT_DIR)
-        row = tk.Frame(voice_settings, bg=BG)
-        row.pack(fill='x', padx=18, pady=18)
-        tk.Label(row, text='参考音色', font=FONT, bg=BG, fg=FG).pack(side='left')
-        self.voice = ttk.Combobox(row, state='readonly', width=22)
-        self.voice.pack(side='left', padx=8)
-        self.voice['values'] = self.offline_voices
+
+        row = ttk.Frame(voice_settings)
+        row.pack(fill='x', pady=(0, 14))
+        ttk.Label(row, text='参考音色').pack(side='left')
+        self.voice = ttk.Combobox(row, state='readonly', width=19, values=self.offline_voices)
+        self.voice.pack(side='left', padx=(10, 6))
         if self.offline_voices:
-            self.voice.set(self.offline_voices[0])
+            self.voice.current(0)
         for label, fn in [('切换音色', self.switch_voice), ('刷新音色', self.refresh_voices),
                           ('音色目录', lambda: self.open_dir(VOICE_DIR))]:
             self.button(row, label, fn).pack(side='left', padx=3)
-        row = tk.Frame(voice_settings, bg=BG)
-        row.pack(fill='x', padx=18)
+        row = ttk.Frame(voice_settings)
+        row.pack(fill='x', pady=(0, 14))
         ttk.Label(row, text='合成方式').pack(side='left')
         self.synthesis_mode = ttk.Combobox(row, state='readonly', values=['流式', '整句'], width=8)
         self.synthesis_mode.current(0)
-        self.synthesis_mode.pack(side='left', padx=8)
+        self.synthesis_mode.pack(side='left', padx=(10, 6))
         for label, fn in [('保存 WAV', self.save_audio), ('输出目录', lambda: self.open_dir(OUT_DIR)),
                           ('日志目录', lambda: self.open_dir(LOG_DIR))]:
             self.button(row, label, fn).pack(side='left', padx=3)
 
-        root.protocol('WM_DELETE_WINDOW', self.close)
-        self.status = tk.Label(tts, text='检测中…', font=FONT, bg=BG, fg=FG, anchor='w')
-        self.status.pack(fill='x', padx=20, pady=(18, 4))
-        self.details = tk.Label(voice_settings, text='', font=FONT, bg=BG, fg=DIM,
-                                anchor='w', justify='left')
-        self.details.pack(fill='x', padx=20, pady=10)
-        tk.Label(tts, text='输入文字', font=FONT, bg=BG, fg=FG, anchor='w').pack(fill='x', padx=20, pady=(12, 6))
-        self.text = tk.Text(tts, height=7, font=('Microsoft YaHei UI', 11), bg='#1d2236',
-                            fg=FG, insertbackground=FG, relief='flat', wrap='word', padx=10, pady=10)
-        self.text.pack(fill='both', expand=True, padx=20)
-        row = tk.Frame(tts, bg=BG)
-        row.pack(fill='x', padx=20, pady=18)
+        self.details = ttk.Label(voice_settings, foreground=DIM, justify='left')
+        self.details.pack(fill='x', pady=(6, 0))
+        self.status = ttk.Label(tts, text='检测中…', style='Muted.TLabel', wraplength=520)
+        self.status.pack(fill='x', pady=(0, 12))
+        ttk.Label(tts, text='输入文字').pack(anchor='w', pady=(0, 6))
+        self.text = tk.Text(tts, height=6, font=('Microsoft YaHei UI', 11), bg=FIELD,
+                            fg=FG, insertbackground=FG, relief='flat', wrap='word',
+                            selectbackground=ACCENT, padx=12, pady=9,
+                            highlightthickness=1, highlightbackground=EDGE, highlightcolor='#8289f4')
+        self.text.pack(fill='both', expand=True)
+        row = ttk.Frame(tts)
+        row.pack(fill='x', pady=(14, 0))
         self.lan_playback = tk.BooleanVar(value=False)
-        self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放'], width=14)
+        self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放'], width=12)
         self.play_mode.current(0)
         self.play_mode.pack(side='left')
         self.play_mode.bind('<<ComboboxSelected>>', lambda event: self.lan_playback.set(self.play_mode.current() == 1))
-        self.button(row, '播放', self.play_audio).pack(side='right', padx=4)
-        self.button(row, '停止服务', self.do_stop).pack(side='right', padx=4)
-        self.button(row, '启动服务', self.do_start).pack(side='right', padx=4)
+        self.play_button = self.button(row, '播放', self.play_audio, primary=True)
+        self.play_button.pack(side='right')
+        self.service_button = self.button(row, '启动服务', self.toggle_service)
+        self.service_button.pack(side='right', padx=(0, 8))
 
-        tk.Label(lan, text='通讯模式', font=('Microsoft YaHei UI', 12, 'bold'),
-                 bg=BG, fg=FG).pack(anchor='w', padx=20, pady=(24, 10))
-        self.communication_mode = ttk.Combobox(lan, state='readonly', values=['接收', '发送麦克风'], width=24)
+        row = ttk.Frame(lan)
+        row.pack(fill='x')
+        ttk.Label(row, text='通讯模式').pack(side='left')
+        self.communication_mode = ttk.Combobox(row, state='readonly', values=['接收', '发送麦克风'], width=13)
         self.communication_mode.current(0)
-        self.communication_mode.pack(anchor='w', padx=20)
-        row = tk.Frame(lan, bg=BG)
-        row.pack(anchor='w', padx=20, pady=18)
-        self.button(row, '启动', self.start_communication).pack(side='left', padx=(0, 8))
-        self.button(row, '暂停', self.stop_communication).pack(side='left')
-        tk.Label(lan, textvariable=self.lan.status, font=FONT, bg=BG, fg=FG,
-                 wraplength=600, justify='left').pack(anchor='w', padx=20, pady=8)
+        self.communication_mode.pack(side='left', padx=(10, 0))
+        self.button(row, '暂停', self.stop_communication).pack(side='right')
+        self.button(row, '启动', self.start_communication, primary=True).pack(side='right', padx=(0, 8))
+        ttk.Separator(lan).pack(fill='x', pady=14)
+        ttk.Label(lan, textvariable=self.lan.status, foreground=DIM,
+                  wraplength=520, justify='left').pack(anchor='w')
+
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.update_service_controls()
+        self.show_main()
         self.refresh()
 
     def show_settings(self):
-        self.settings.deiconify()
-        self.settings.lift()
+        self.main_tabs.grid_remove()
+        self.settings_button.pack_forget()
+        self.back_button.pack(side='left', before=self.title_label, padx=(0, 12))
+        self.title_label.configure(text='设置')
+        self.settings.grid(sticky='nsew')
+        self.back_button.focus_set()
+
+    def show_main(self):
+        self.settings.grid_remove()
+        self.back_button.pack_forget()
+        self.title_label.configure(text='Personal-TTS')
+        self.settings_button.pack(side='right')
+        self.main_tabs.grid(sticky='nsew')
+        self.settings_button.focus_set()
+
+    def toggle_service(self):
+        if self.service_online:
+            self.do_stop()
+        else:
+            self.do_start()
+
+    def update_service_controls(self):
+        available = not self.busy and not self.awaiting_health
+        self.service_button.configure(text='停止服务' if self.service_online else '启动服务',
+                                      style='TButton' if self.service_online else 'Primary.TButton',
+                                      state='normal' if available else 'disabled')
+        self.play_button.configure(state='normal' if self.ready and available else 'disabled')
 
     def start_communication(self):
         if self.communication_mode.current() == 0:
@@ -281,16 +348,18 @@ class Panel:
         elif self.lan.receiver:
             self.lan.stop_receive()
 
-    def button(self, parent, text, command):
+    def button(self, parent, text, command, *, primary=False):
         def invoke():
             logging.getLogger('xingmeng.panel').info('界面操作: %s', text)
             return command()
-        return tk.Button(parent, text=text, command=invoke, font=FONT, bg='#2b3050', fg=FG, activebackground=ACCENT, activeforeground='white', relief='flat', padx=7, pady=4)
+        return ttk.Button(parent, text=text, command=invoke,
+                          style='Primary.TButton' if primary else 'TButton')
 
     def async_call(self, fn, done=None):
-        if self.busy:
+        if self.busy or self.awaiting_health:
             return
         self.busy = True
+        self.update_service_controls()
         self.last_error = None
         def work():
             try:
@@ -303,36 +372,50 @@ class Panel:
                 error = None
             def finish():
                 self.busy = False
+                self.awaiting_health = True
+                self.update_service_controls()
+                self.refresh(False)
                 if error:
                     self.last_error = error
                     self.status.config(text='操作失败：' + error)
                     messagebox.showerror('Personal-TTS', error)
                 elif done:
                     done(result)
-                self.refresh(False)
-            self.root.after(0, finish)
+            try:
+                self.root.after(0, finish)
+            except (RuntimeError, tk.TclError):
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def refresh(self, schedule=True):
+        self.health_check_id += 1
+        check_id = self.health_check_id
+
         def work():
             info = get_health()
+
+            def apply_result():
+                if check_id == self.health_check_id:
+                    self.apply(info)
+
             try:
-                self.root.after(0, lambda: self.apply(info))
-            except RuntimeError:
+                self.root.after(0, apply_result)
+            except (RuntimeError, tk.TclError):
                 pass
         threading.Thread(target=work, daemon=True).start()
         if schedule:
             self.root.after(3000, self.refresh)
 
     def apply(self, info):
+        self.awaiting_health = False
+        self.service_online = bool(info)
         self.ready = bool(info and info.get('ready'))
+        self.update_service_controls()
         if not self.ready:
-            old = self.voice.get()
-            self.voice['values'] = self.offline_voices
-            if old not in self.offline_voices:
-                self.voice.set(self.offline_voices[0] if self.offline_voices else '')
+            self.update_voice_options(self.offline_voices)
             if not self.busy:
-                self.status.config(text=('启动或操作失败：' + self.last_error) if self.last_error else '已停止或服务未就绪')
+                status = '服务已连接，模型准备中' if self.service_online else '语音服务已停止'
+                self.status.config(text=('启动或操作失败：' + self.last_error) if self.last_error else status)
             model = ROOT / 'models' / 'model-base-small' / 'qwen3_tts_talker.q5_k.gguf'
             self.details.config(text='地址：%s    模型：%s' % (BASE, '未就绪' if model.exists() else '未安装'))
             return
@@ -341,11 +424,13 @@ class Panel:
             self.status.config(text='运行中 · 模型已就绪')
         gpu = info.get('gpu_used_mb', -1)
         self.details.config(text='地址：%s    当前音色：%s\n显存：%s    已处理：%s    加载：%s 秒' % (BASE, info.get('voice') or '—', ('%s MB' % gpu) if isinstance(gpu, int) and gpu >= 0 else '无法查询', info.get('requests', 0), info.get('load_seconds', 0)))
-        available = info.get('voices', [])
+        self.update_voice_options(info.get('voices', []), info.get('voice'))
+
+    def update_voice_options(self, available, default=None):
         old = self.voice.get()
         self.voice['values'] = available
         if old not in available:
-            self.voice.set(info.get('voice') if info.get('voice') in available else (available[0] if available else ''))
+            self.voice.set(default if default in available else (available[0] if available else ''))
 
     def open_dir(self, path):
         path.mkdir(parents=True, exist_ok=True)
@@ -373,9 +458,9 @@ class Panel:
     def refresh_voices(self):
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
         if not self.ready:
-            self.apply(None)
+            self.update_voice_options(self.offline_voices)
             skipped = self.skipped_voices
-            messagebox.showinfo('音色刷新', '本地找到 %d 个音色（模型未启动）。%s' % (len(self.offline_voices), ('\n跳过：\n' + '\n'.join(skipped)) if skipped else ''))
+            messagebox.showinfo('音色刷新', '本地找到 %d 个音色（模型未就绪）。%s' % (len(self.offline_voices), ('\n跳过：\n' + '\n'.join(skipped)) if skipped else ''))
             return
         def done(result):
             skipped = result.get('skipped', [])
@@ -383,7 +468,7 @@ class Panel:
         self.async_call(lambda: http_json('/voices/refresh', {}, timeout=30), done)
 
     def synthesis_input(self):
-        if self.busy:
+        if self.busy or self.awaiting_health:
             return None
         if not self.ready:
             messagebox.showinfo('Personal-TTS', '请先启动服务并等待模型就绪。', parent=self.root)
@@ -432,7 +517,7 @@ class Panel:
         if values is None:
             return
         text, voice = values
-        path = filedialog.asksaveasfilename(parent=self.settings, title='保存语音', defaultextension='.wav', filetypes=[('WAV 音频', '*.wav')])
+        path = filedialog.asksaveasfilename(parent=self.root, title='保存语音', defaultextension='.wav', filetypes=[('WAV 音频', '*.wav')])
         if not path: return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')

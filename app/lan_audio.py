@@ -220,8 +220,9 @@ class LanWindow:
             self.port.set(str(saved.get('port', PORT)))
         except (OSError, ValueError, TypeError):
             pass
-        frame = ttk.Frame(self.window, padding=16); frame.pack(fill='both', expand=True)
-        address_row = ttk.Frame(frame); address_row.grid(row=0, column=0, columnspan=4, sticky='w', pady=4)
+        frame = ttk.Frame(self.window, padding=18)
+        frame.pack(fill='both', expand=True)
+        address_row = ttk.Frame(frame); address_row.grid(row=0, column=0, columnspan=4, sticky='w', pady=(0, 12))
         ttk.Label(address_row, text='本机 IPv4：').pack(side='left')
         self.local_ip = ttk.Combobox(address_row, state='readonly', width=19)
         self.local_ip.pack(side='left', padx=(0, 5))
@@ -236,20 +237,21 @@ class LanWindow:
         ttk.Entry(frame, textvariable=self.secret, show='*', width=20).grid(row=2, column=1, sticky='w')
         ttk.Label(frame, text='两台电脑填写相同配对码').grid(row=2, column=2, columnspan=2, sticky='w')
         ttk.Label(frame, text='麦克风').grid(row=3, column=0, sticky='w', pady=4)
-        self.input = ttk.Combobox(frame, state='readonly', width=45); self.input.grid(row=3, column=1, columnspan=3, sticky='w')
+        self.input = ttk.Combobox(frame, state='readonly', width=45); self.input.grid(row=3, column=1, columnspan=3, sticky='w', pady=4)
         ttk.Label(frame, text='扬声器').grid(row=4, column=0, sticky='w', pady=4)
-        self.output = ttk.Combobox(frame, state='readonly', width=45); self.output.grid(row=4, column=1, columnspan=3, sticky='w')
+        self.output = ttk.Combobox(frame, state='readonly', width=45); self.output.grid(row=4, column=1, columnspan=3, sticky='w', pady=4)
         self.inputs, self.outputs = [], []
         self.load_devices()
-        row = ttk.Frame(frame); row.grid(row=5, column=0, columnspan=4, sticky='w', pady=10)
+        row = ttk.Frame(frame); row.grid(row=5, column=0, columnspan=4, sticky='w', pady=(6, 4))
         for name, action in [('测试连接', self.ping), ('刷新设备', self.load_devices)]:
             ttk.Button(row, text=name, command=action).pack(side='left', padx=3)
-        row = ttk.Frame(frame); row.grid(row=6, column=0, columnspan=4, sticky='w', pady=5)
+        row = ttk.Frame(frame); row.grid(row=6, column=0, columnspan=4, sticky='w', pady=(3, 0))
         for name, action in [('发送 WAV', self.file_send), ('发送试听', self.preview_send)]:
             ttk.Button(row, text=name, command=action).pack(side='left', padx=3)
         ttk.Button(row, text='停止播放', command=self.stop_playback).pack(side='left', padx=3)
-        ttk.Label(frame, textvariable=self.status, wraplength=540).grid(row=7, column=0, columnspan=4, sticky='w', pady=12)
-        ttk.Label(frame, text='对方填写上方本机 IP；有多个地址时请选择与对方同网段的地址。\n两端端口和配对码需一致。在主窗口的「局域网通讯」页启动或暂停。\n「发送试听」发送最近一次整句合成。音频传输未加密，请仅在可信局域网使用。', wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
+        ttk.Label(frame, textvariable=self.status, wraplength=540).grid(row=7, column=0, columnspan=4, sticky='w', pady=(7, 5))
+        ttk.Label(frame, text='两端使用相同的端口和配对码。「发送试听」使用最近一次整句合成。\n音频传输未加密，仅在可信局域网使用。', style='Muted.TLabel',
+                  wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
 
     def refresh_local_ip(self):
         addresses = local_addresses()
