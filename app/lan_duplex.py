@@ -1,0 +1,282 @@
+"""A single mutually authenticated LAN connection carrying audio in both directions."""
+from collections import deque
+from contextlib import ExitStack
+import hmac
+import ipaddress
+import logging
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+from lan_audio import (
+    BLOCK, RATE, authenticate_client, authenticate_server, open_live_input,
+    open_live_output, play_live_frames, read_exact, recv_frame, send_frame,
+)
+
+logger = logging.getLogger('xingmeng.lan')
+PROCESS_AUDIO = Path(__file__).with_name('process-audio.exe')
+MODE = b'duplex-v1'
+FRAME_BYTES = BLOCK * 2
+SILENCE = bytes(FRAME_BYTES)
+NETWORK_TIMEOUT = 5
+
+
+def _close_socket(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
+def _lan_address(value):
+    address = ipaddress.IPv4Address(value)
+    if not address.is_private or address.is_unspecified or address.is_reserved:
+        raise ValueError('请输入对方的局域网 IPv4 地址')
+    return str(address)
+
+
+def _server_proof(secret, nonce):
+    return hmac.digest(secret.encode('utf-8'), b'personal-tts-duplex-v1\x00' + nonce, 'sha256')
+
+
+def _is_own_application(selection):
+    return selection.partition(' [PID ')[0].casefold() == Path(sys.executable).name.casefold()
+
+
+def playback_applications():
+    result = subprocess.run([str(PROCESS_AUDIO), '--list'], capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode('utf-8', 'replace').strip())
+    applications = {name for name in result.stdout.decode('utf-8').splitlines() if not _is_own_application(name)}
+    return sorted(applications, key=str.casefold)
+
+
+class PlaybackCapture:
+    def __init__(self, source, application):
+        self.source, self.application = source, application
+        self.frames = deque(maxlen=4)
+        self.ended = threading.Event()
+        self.error = ''
+
+    def __enter__(self):
+        if self.source == 'system':
+            target = ['--exclude', str(os.getpid())]
+        else:
+            target = [self.application]
+        self.process = subprocess.Popen([str(PROCESS_AUDIO), '--rate', str(RATE), *target],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, bufsize=FRAME_BYTES,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+        self.worker = threading.Thread(target=self._read, name='duplex-playback-capture', daemon=True)
+        self.worker.start()
+        return self
+
+    def _read(self):
+        try:
+            while len(data := self.process.stdout.read(FRAME_BYTES)) == FRAME_BYTES:
+                self.frames.append(data)
+            self.error = self.process.stderr.read().decode('utf-8', 'replace').strip()
+        except OSError as error:
+            self.error = str(error)
+        finally:
+            self.ended.set()
+
+    def read(self):
+        if self.ended.is_set():
+            raise RuntimeError(self.error or '软件音源已停止')
+        try:
+            return self.frames.popleft()
+        except IndexError:
+            return SILENCE
+
+    def __exit__(self, *exc):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self.worker.join()
+        self.process.stdout.close()
+        self.process.stderr.close()
+
+
+def mix_audio(microphone, playback):
+    if microphone is SILENCE:
+        return playback
+    if playback is SILENCE:
+        return microphone
+    import numpy as np
+    samples = np.frombuffer(microphone, dtype='<i2').astype(np.int32)
+    samples += np.frombuffer(playback, dtype='<i2')
+    return samples.clip(-32768, 32767).astype('<i2').tobytes()
+
+
+class DuplexSession:
+    def __init__(self, *, listen, peer, port, secret, microphone, playback, application,
+                 input_device, output_device, on_status):
+        if not secret:
+            raise ValueError('请在通讯设置中填写两端相同的配对码')
+        if not listen and not peer:
+            raise ValueError('请在通讯设置中填写等待方的 IP')
+        if playback == 'application' and (not application or application.startswith('-') or _is_own_application(application)):
+            raise ValueError('请选择要发送的软件音源')
+        self.listen, self.peer, self.port = listen, _lan_address(peer) if peer else '', port
+        self.secret = secret
+        self.microphone, self.playback, self.application = microphone, playback, application
+        self.input_device, self.output_device = input_device, output_device
+        self.on_status = on_status
+        self.mic_muted = threading.Event()
+        self.receive_muted = threading.Event()
+        self.stopped = threading.Event()
+        self.finished = threading.Event()
+        self.lock = threading.Lock()
+        self.listener = self.connection = None
+
+    def start(self):
+        listener = None
+        if self.listen:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                listener.bind(('0.0.0.0', self.port))
+                listener.listen(4)
+                listener.settimeout(0.25)
+            except OSError:
+                listener.close()
+                raise
+            self.port = listener.getsockname()[1]
+            self.listener = listener
+        threading.Thread(target=self._run, args=(listener,), name='lan-duplex', daemon=True).start()
+
+    def stop(self):
+        self.stopped.set()
+        self._close_transport()
+
+    def _close_transport(self):
+        with self.lock:
+            listener, self.listener = self.listener, None
+            conn, self.connection = self.connection, None
+        if listener is not None:
+            listener.close()
+        if conn is not None:
+            _close_socket(conn)
+
+    def _register_connection(self, conn):
+        conn.settimeout(NETWORK_TIMEOUT)
+        with self.lock:
+            if self.stopped.is_set():
+                conn.close()
+                raise EOFError('实时互连已停止')
+            self.connection = conn
+
+    def _accept_peer(self, listener):
+        self.on_status(f'等待配对 · 端口 {self.port}')
+        while not self.stopped.is_set():
+            try:
+                conn, (peer, _) = listener.accept()
+            except TimeoutError:
+                continue
+            self._register_connection(conn)
+            try:
+                _lan_address(peer)
+                if self.peer and peer != self.peer:
+                    raise PermissionError('对方 IP 与设置不符')
+                if not authenticate_server(conn, self.secret) or recv_frame(conn, 16) != MODE:
+                    raise PermissionError('配对码或通讯模式不匹配')
+                nonce = read_exact(conn, 32)
+                with self.lock:
+                    self.listener = None
+                    listener.close()
+                conn.sendall(_server_proof(self.secret, nonce))
+                return conn, peer
+            except (OSError, ValueError, EOFError) as error:
+                if self.stopped.is_set() or self.listener is None:
+                    raise
+                logger.info('拒绝实时互连配对 地址=%s: %s', peer, error)
+                with self.lock:
+                    self.connection = None
+                _close_socket(conn)
+        raise EOFError('实时互连已停止')
+
+    def _connect_peer(self):
+        self.on_status(f'正在连接 {self.peer}…')
+        conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._register_connection(conn)
+        conn.connect((self.peer, self.port))
+        authenticate_client(conn, self.secret)
+        send_frame(conn, MODE)
+        nonce = secrets.token_bytes(32)
+        conn.sendall(nonce)
+        if not hmac.compare_digest(read_exact(conn, 32), _server_proof(self.secret, nonce)):
+            raise PermissionError('无法验证对方的配对码')
+        return conn, self.peer
+
+    def _run(self, listener):
+        status = '实时互连已断开'
+        try:
+            conn, peer = self._accept_peer(listener) if listener is not None else self._connect_peer()
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self._exchange(conn, peer)
+        except EOFError:
+            pass
+        except Exception as error:
+            if not self.stopped.is_set():
+                logger.warning('实时互连结束: %s', error)
+                status = f'实时互连结束：{error}'
+        finally:
+            self._close_transport()
+            self.on_status('实时互连已停止' if self.stopped.is_set() else status)
+            self.finished.set()
+
+    def _exchange(self, conn, peer):
+        ending = threading.Event()
+        outgoing_error = []
+
+        def send():
+            try:
+                self._send_audio(conn, ending)
+            except Exception as error:
+                if not ending.is_set() and not self.stopped.is_set():
+                    outgoing_error.append(error)
+                    _close_socket(conn)
+
+        with open_live_output(self.output_device) as output:
+            worker = threading.Thread(target=send, name='duplex-audio-send', daemon=True)
+            worker.start()
+            self.on_status(f'实时互连已配对 · {peer}')
+            try:
+                play_live_frames(conn, output, self.stopped, self.receive_muted)
+            except (OSError, EOFError):
+                if not outgoing_error:
+                    raise
+            finally:
+                ending.set()
+                _close_socket(conn)
+                worker.join(timeout=2)
+            if outgoing_error:
+                raise outgoing_error[0]
+
+    def _send_audio(self, conn, ending):
+        with ExitStack() as inputs:
+            mic = inputs.enter_context(open_live_input(self.input_device)) if self.microphone else None
+            playing = inputs.enter_context(PlaybackCapture(self.playback, self.application)) if self.playback else None
+            next_frame = time.monotonic()
+            while not self.stopped.is_set() and not ending.is_set():
+                microphone = SILENCE
+                if mic is not None:
+                    data, _ = mic.read(BLOCK)
+                    if not self.mic_muted.is_set():
+                        microphone = bytes(data)
+                else:
+                    next_frame += BLOCK / RATE
+                    now = time.monotonic()
+                    if ending.wait(max(0, next_frame - now)):
+                        return
+                    next_frame = max(now, next_frame)
+                playback = playing.read() if playing is not None else SILENCE
+                send_frame(conn, mix_audio(microphone, playback))

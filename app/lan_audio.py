@@ -4,6 +4,7 @@ import hmac
 import io
 import json
 import logging
+from queue import Empty, SimpleQueue
 import secrets
 import socket
 import struct
@@ -41,6 +42,13 @@ def authenticate_client(sock, secret):
     challenge = read_exact(sock, 32)
     sock.sendall(hmac.digest(secret.encode('utf-8'), challenge, 'sha256'))
     if read_exact(sock, 1) != b'Y': raise PermissionError('配对码错误或接收端拒绝连接')
+
+def authenticate_server(sock, secret):
+    nonce = secrets.token_bytes(32)
+    sock.sendall(nonce)
+    good = hmac.compare_digest(read_exact(sock, 32), hmac.digest(secret.encode('utf-8'), nonce, 'sha256'))
+    sock.sendall(b'Y' if good else b'N')
+    return good
 
 def connect(host, port, secret, kind):
     if not secret: raise ValueError('请先填写两端一致的配对码')
@@ -98,10 +106,7 @@ class Receiver:
         try:
             with conn:
                 conn.settimeout(10)
-                nonce = secrets.token_bytes(32); conn.sendall(nonce)
-                good = hmac.compare_digest(read_exact(conn, 32), hmac.digest(self.secret.encode('utf-8'), nonce, 'sha256'))
-                conn.sendall(b'Y' if good else b'N')
-                if not good: return
+                if not authenticate_server(conn, self.secret): return
                 mode = recv_frame(conn, 16)
                 logger.info('接收连接 地址=%s 类型=%s', addr[0], mode.decode('ascii', 'replace'))
                 self.on_status('来自 %s 的音频' % addr[0])
@@ -162,13 +167,8 @@ class Receiver:
                 stream.write(audio[offset:offset + block])
 
     def play_live(self, conn):
-        import sounddevice as sd
-        with sd.RawOutputStream(samplerate=RATE, channels=1, dtype='int16', device=self.output_device, blocksize=BLOCK) as stream:
-            while not self.stopped.is_set():
-                data = recv_frame(conn, BLOCK * 2)
-                if not data: break
-                if len(data) % 2: raise ValueError('音频数据不完整')
-                stream.write(data)
+        with open_live_output(self.output_device) as stream:
+            play_live_frames(conn, stream, self.stopped)
 
     def stop(self):
         self.stopped.set()
@@ -184,11 +184,26 @@ class Receiver:
                 except OSError: pass
                 conn.close()
 
-def send_live(host, port, secret, stop, device=None):
+def open_live_input(device):
     import sounddevice as sd
+    return sd.RawInputStream(samplerate=RATE, channels=1, dtype='int16', device=device, blocksize=BLOCK)
+
+def open_live_output(device):
+    import sounddevice as sd
+    return sd.RawOutputStream(samplerate=RATE, channels=1, dtype='int16', device=device, blocksize=BLOCK)
+
+def play_live_frames(sock, stream, stop, muted=None):
+    while not stop.is_set():
+        data = recv_frame(sock, BLOCK * 2)
+        if not data: break
+        if len(data) % 2: raise ValueError('音频数据不完整')
+        if muted is None or not muted.is_set():
+            stream.write(data)
+
+def send_live(host, port, secret, stop, device=None):
     with connect(host, port, secret, 'live') as sock:
         sock.settimeout(3)
-        with sd.RawInputStream(samplerate=RATE, channels=1, dtype='int16', device=device, blocksize=BLOCK) as stream:
+        with open_live_input(device) as stream:
             while not stop.is_set():
                 data, overflow = stream.read(BLOCK)
                 send_frame(sock, bytes(data))
@@ -210,6 +225,7 @@ class LanWindow:
         self.window = parent
         self.receiver = None
         self.live_stop = None
+        self.duplex = None
         self.status = tk.StringVar(value='接收已关闭')
         self.host = tk.StringVar(value='')
         self.port = tk.StringVar(value=str(PORT))
@@ -248,7 +264,8 @@ class LanWindow:
         row = ttk.Frame(frame); row.grid(row=6, column=0, columnspan=4, sticky='w', pady=(3, 0))
         for name, action in [('发送 WAV', self.file_send), ('发送试听', self.preview_send)]:
             ttk.Button(row, text=name, command=action).pack(side='left', padx=3)
-        ttk.Button(row, text='停止播放', command=self.stop_playback).pack(side='left', padx=3)
+        self.playback_button = ttk.Button(row, text='停止播放', command=self.toggle_playback)
+        self.playback_button.pack(side='left', padx=3)
         ttk.Label(frame, textvariable=self.status, wraplength=540).grid(row=7, column=0, columnspan=4, sticky='w', pady=(7, 5))
         ttk.Label(frame, text='两端使用相同的端口和配对码。「发送试听」使用最近一次整句合成。\n音频传输未加密，仅在可信局域网使用。', style='Muted.TLabel',
                   wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
@@ -315,11 +332,27 @@ class LanWindow:
 
     def stop_receive(self):
         if self.receiver: self.receiver.stop(); self.receiver = None
-        self.stop_playback()
+        self._stop_preview_playback()
         self.status.set('接收已关闭')
 
+    def toggle_playback(self):
+        if self.duplex and self.duplex.receive_muted.is_set():
+            self.duplex.receive_muted.clear()
+            self.playback_button.configure(text='停止播放')
+            self.status.set('已恢复播放对方的声音')
+        else:
+            self.stop_playback()
+
     def stop_playback(self):
-        if self.receiver: self.receiver.stop_clients()
+        if self.duplex:
+            self.duplex.receive_muted.set()
+            self.playback_button.configure(text='恢复播放')
+            self.status.set('已停止播放对方的声音 · 互连仍在运行')
+        elif self.receiver:
+            self.receiver.stop_clients()
+        self._stop_preview_playback()
+
+    def _stop_preview_playback(self):
         try:
             import sounddevice as sd
             sd.stop()
@@ -350,6 +383,55 @@ class LanWindow:
     def stop_live(self):
         if self.live_stop: self.live_stop.set()
 
+    def start_duplex(self, *, listen, microphone, playback, application, on_change):
+        from lan_duplex import DuplexSession
+
+        if self.receiver or self.live_stop or self.duplex:
+            self.status.set('请先暂停当前通讯')
+            return
+        messages = SimpleQueue()
+        try:
+            port = int(self.port.get())
+            if not 1 <= port <= 65535:
+                raise ValueError('端口应为 1–65535')
+            session = DuplexSession(
+                listen=listen, peer=self.host.get().strip(), port=port, secret=self.secret.get(),
+                microphone=microphone, playback=playback, application=application,
+                input_device=self.selected_device(self.input, self.inputs),
+                output_device=self.selected_device(self.output, self.outputs), on_status=messages.put,
+            )
+            session.start()
+        except (OSError, ValueError) as error:
+            self.status.set(f'无法启动实时互连：{error}')
+            return
+
+        self.duplex = session
+        self.status.set('正在启动实时互连…')
+        on_change()
+
+        def poll():
+            # Read the completion flag first so the final status cannot be left unread.
+            finished = session.finished.is_set()
+            try:
+                while True:
+                    message = messages.get_nowait()
+                    logger.info('通讯状态: %s', message)
+                    self.status.set(message)
+            except Empty:
+                pass
+            if finished:
+                self.duplex = None
+                self.playback_button.configure(text='停止播放')
+                on_change()
+            else:
+                self.window.after(80, poll)
+
+        self.window.after(80, poll)
+
+    def stop_duplex(self):
+        if self.duplex:
+            self.duplex.stop()
+
     def send_path(self, path):
         try:
             params = self.params()
@@ -373,4 +455,4 @@ class LanWindow:
             (self.out_dir / 'lan_settings.json').write_text(json.dumps({'host': self.host.get().strip(), 'port': self.port.get()}, ensure_ascii=False), encoding='utf-8')
         except OSError:
             pass
-        self.stop_live(); self.stop_receive()
+        self.stop_duplex(); self.stop_live(); self.stop_receive()
