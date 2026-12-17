@@ -41,7 +41,9 @@ def _lan_address(value):
     return str(address)
 
 
-def _server_proof(secret, nonce):
+def _server_proof(secret, nonce, split=False):
+    if split:
+        return hmac.digest(secret.encode('utf-8'), b'personal-tts-duplex-v2\x00' + nonce, 'sha256')
     return hmac.digest(secret.encode('utf-8'), b'personal-tts-duplex-v1\x00' + nonce, 'sha256')
 
 
@@ -64,6 +66,7 @@ class PlaybackCapture:
         self.frames = deque(maxlen=4)
         self.ended = threading.Event()
         self.error = ''
+        self.next_retry = 0
 
     def __enter__(self):
         if self.source == 'system':
@@ -90,7 +93,16 @@ class PlaybackCapture:
 
     def read(self):
         if self.ended.is_set():
-            raise RuntimeError(self.error or '软件音源已停止')
+            if self.source != 'application' or ' [PID ' in self.application:
+                raise RuntimeError(self.error or '软件音源已停止')
+            if time.monotonic() >= self.next_retry:
+                self.next_retry = time.monotonic() + 3
+                logger.info('等待同名软件重新启动 %s: %s', self.application, self.error)
+                self.__exit__()
+                self.frames.clear()
+                self.ended.clear()
+                self.__enter__()
+            return SILENCE
         try:
             return self.frames.popleft()
         except IndexError:
@@ -116,15 +128,48 @@ def mix_audio(microphone, playback):
     return samples.clip(-32768, 32767).astype('<i2').tobytes()
 
 
+def validate_playback(playback, application):
+    if playback not in ('', 'application', 'system'):
+        raise ValueError('请选择有效的播放音源')
+    if playback == 'application' and (not application or application.startswith('-') or _is_own_application(application)):
+        raise ValueError('请选择要发送的软件音源')
+
+
+def send_input_frames(conn, stop, *, microphone, device, playback, application, mic_muted=None, split=False, mixer=None):
+    with ExitStack() as inputs:
+        mic = inputs.enter_context(open_live_input(device)) if microphone else None
+        playing = inputs.enter_context(PlaybackCapture(playback, application)) if playback else None
+        next_frame = time.monotonic()
+        while not stop.is_set():
+            voice = SILENCE
+            if mic is not None:
+                data, _ = mic.read(BLOCK)
+                if mic_muted is None or not mic_muted.is_set():
+                    voice = bytes(data)
+            else:
+                next_frame += BLOCK / RATE
+                now = time.monotonic()
+                if stop.wait(max(0, next_frame - now)):
+                    return
+                next_frame = max(now, next_frame)
+            if stop.is_set():
+                return
+            audio = playing.read() if playing is not None else SILENCE
+            if mixer:
+                voice, audio = mixer.adjust(voice, 0), mixer.adjust(audio, 1)
+            send_frame(conn, voice + audio if split else mix_audio(voice, audio))
+
+
 class DuplexSession:
     def __init__(self, *, listen, peer, port, secret, microphone, playback, application,
-                 input_device, output_device, on_status):
+                 input_device, output_device, on_status, split=False, mixer=None, retry=False):
+        self.split, self.mixer, self.retry = split, mixer, retry
+        self.mode = b'duplex-v2' if split else MODE
         if not secret:
             raise ValueError('请在通讯设置中填写两端相同的配对码')
         if not listen and not peer:
             raise ValueError('请在通讯设置中填写等待方的 IP')
-        if playback == 'application' and (not application or application.startswith('-') or _is_own_application(application)):
-            raise ValueError('请选择要发送的软件音源')
+        validate_playback(playback, application)
         self.listen, self.peer, self.port = listen, _lan_address(peer) if peer else '', port
         self.secret = secret
         self.microphone, self.playback, self.application = microphone, playback, application
@@ -137,7 +182,7 @@ class DuplexSession:
         self.lock = threading.Lock()
         self.listener = self.connection = None
 
-    def start(self):
+    def _listen(self):
         listener = None
         if self.listen:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -150,7 +195,15 @@ class DuplexSession:
                 listener.close()
                 raise
             self.port = listener.getsockname()[1]
-            self.listener = listener
+            with self.lock:
+                if self.stopped.is_set():
+                    listener.close()
+                    raise EOFError('实时互连已停止')
+                self.listener = listener
+        return listener
+
+    def start(self):
+        listener = self._listen()
         threading.Thread(target=self._run, args=(listener,), name='lan-duplex', daemon=True).start()
 
     def stop(self):
@@ -186,13 +239,22 @@ class DuplexSession:
                 _lan_address(peer)
                 if self.peer and peer != self.peer:
                     raise PermissionError('对方 IP 与设置不符')
-                if not authenticate_server(conn, self.secret) or recv_frame(conn, 16) != MODE:
+                if not authenticate_server(conn, self.secret):
+                    raise PermissionError('配对码错误')
+                mode = recv_frame(conn, 16)
+                if mode == b'ping':
+                    send_frame(conn, b'ok')
+                    with self.lock:
+                        self.connection = None
+                    _close_socket(conn)
+                    continue
+                if mode != self.mode:
                     raise PermissionError('配对码或通讯模式不匹配')
                 nonce = read_exact(conn, 32)
                 with self.lock:
                     self.listener = None
                     listener.close()
-                conn.sendall(_server_proof(self.secret, nonce))
+                conn.sendall(_server_proof(self.secret, nonce, self.split))
                 return conn, peer
             except (OSError, ValueError, EOFError) as error:
                 if self.stopped.is_set() or self.listener is None:
@@ -209,21 +271,41 @@ class DuplexSession:
         self._register_connection(conn)
         conn.connect((self.peer, self.port))
         authenticate_client(conn, self.secret)
-        send_frame(conn, MODE)
+        send_frame(conn, self.mode)
         nonce = secrets.token_bytes(32)
         conn.sendall(nonce)
-        if not hmac.compare_digest(read_exact(conn, 32), _server_proof(self.secret, nonce)):
+        if not hmac.compare_digest(read_exact(conn, 32), _server_proof(self.secret, nonce, self.split)):
             raise PermissionError('无法验证对方的配对码')
         return conn, self.peer
 
     def _run(self, listener):
         status = '实时互连已断开'
         try:
-            conn, peer = self._accept_peer(listener) if listener is not None else self._connect_peer()
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            self._exchange(conn, peer)
+            while not self.stopped.is_set():
+                try:
+                    if self.listen and listener is None:
+                        listener = self._listen()
+                    conn, peer = self._accept_peer(listener) if self.listen else self._connect_peer()
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    self.peer = peer  # Retain the first paired IP across network interruptions.
+                    self._exchange(conn, peer)
+                except PermissionError:
+                    raise
+                except (EOFError, OSError) as error:
+                    if not self.retry:
+                        raise
+                    logger.info('连接中断 %s', error)
+                finally:
+                    self._close_transport()
+                    listener = None
+                if not self.retry or self.stopped.is_set():
+                    break
+                self.on_status('已断开，2 秒后重连 · 请确认两端分轨设置一致')
+                if self.stopped.wait(2):
+                    break
         except EOFError:
-            pass
+            if self.split and not self.stopped.is_set():
+                status = '分轨连接已断开，请确认两端均已启用分轨'
         except Exception as error:
             if not self.stopped.is_set():
                 logger.warning('实时互连结束: %s', error)
@@ -239,7 +321,9 @@ class DuplexSession:
 
         def send():
             try:
-                self._send_audio(conn, ending)
+                send_input_frames(conn, ending, microphone=self.microphone, device=self.input_device,
+                                  playback=self.playback, application=self.application, mic_muted=self.mic_muted,
+                                  split=self.split, mixer=self.mixer)
             except Exception as error:
                 if not ending.is_set() and not self.stopped.is_set():
                     outgoing_error.append(error)
@@ -250,7 +334,8 @@ class DuplexSession:
             worker.start()
             self.on_status(f'实时互连已配对 · {peer}')
             try:
-                play_live_frames(conn, output, self.stopped, self.receive_muted)
+                play_live_frames(conn, output, self.stopped, self.receive_muted,
+                                 split=self.split, mixer=self.mixer)
             except (OSError, EOFError):
                 if not outgoing_error:
                     raise
@@ -260,23 +345,3 @@ class DuplexSession:
                 worker.join(timeout=2)
             if outgoing_error:
                 raise outgoing_error[0]
-
-    def _send_audio(self, conn, ending):
-        with ExitStack() as inputs:
-            mic = inputs.enter_context(open_live_input(self.input_device)) if self.microphone else None
-            playing = inputs.enter_context(PlaybackCapture(self.playback, self.application)) if self.playback else None
-            next_frame = time.monotonic()
-            while not self.stopped.is_set() and not ending.is_set():
-                microphone = SILENCE
-                if mic is not None:
-                    data, _ = mic.read(BLOCK)
-                    if not self.mic_muted.is_set():
-                        microphone = bytes(data)
-                else:
-                    next_frame += BLOCK / RATE
-                    now = time.monotonic()
-                    if ending.wait(max(0, next_frame - now)):
-                        return
-                    next_frame = max(now, next_frame)
-                playback = playing.read() if playing is not None else SILENCE
-                send_frame(conn, mix_audio(microphone, playback))

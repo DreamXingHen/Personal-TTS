@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from lan_audio import BLOCK, LanWindow, authenticate_server, read_exact, recv_frame
+from lan_audio import BLOCK, LanWindow, Receiver, authenticate_server, read_exact, recv_frame, send_live
 from lan_duplex import DuplexSession, FRAME_BYTES, MODE, SILENCE, mix_audio, playback_applications
 
 
@@ -40,10 +40,10 @@ class DuplexTests(unittest.TestCase):
         self.enterContext(patch('lan_duplex.open_live_input', side_effect=input_stream))
         self.output = self.enterContext(patch('lan_duplex.open_live_output', side_effect=output_stream))
 
-    def session(self, device, *, listen=False, port=0, secret='test code', microphone=True):
+    def session(self, device, *, listen=False, port=0, secret='test code', microphone=True, **options):
         session = DuplexSession(listen=listen, peer='127.0.0.1', port=port, secret=secret,
                                 microphone=microphone, playback='', application='',
-                                input_device=device, output_device=device, on_status=self.states[device].append)
+                                input_device=device, output_device=device, on_status=self.states[device].append, **options)
         session.start()
         self.addCleanup(self.stop_session, session)
         return session
@@ -83,6 +83,44 @@ class DuplexTests(unittest.TestCase):
         self.assertTrue(host.finished.wait(3))
         again = self.session(1, listen=True, port=host.port)
         self.stop_session(again)
+
+    def test_ping_keeps_waiting_slot_and_reconnects_after_drop(self):
+        from lan_audio import connect
+        host = self.session(1, listen=True, retry=True)
+        with connect('127.0.0.1', host.port, 'test code', 'ping') as connection:
+            self.assertEqual(recv_frame(connection), b'ok')
+        self.output.assert_not_called()
+        guest = self.session(2, port=host.port)
+        self.expect_frame(1, self.sent[2])
+        self.stop_session(guest)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and host.listener is None:
+            time.sleep(.05)
+        self.assertIsNotNone(host.listener)
+        self.session(2, port=host.port, microphone=False)
+        self.expect_frame(1, SILENCE)
+        self.assertEqual(host.peer, '127.0.0.1')
+
+    def test_split_duplex_writes_distinct_tracks_and_plays_mix(self):
+        from contextlib import nullcontext
+        tracks = Queue()
+        with patch('lan_audio.publisher', side_effect=lambda: nullcontext(tracks.put)):
+            host = self.session(1, listen=True, split=True)
+            guest = self.session(2, port=host.port, split=True)
+            self.expect_frame(1, self.sent[2])
+            self.expect_frame(2, self.sent[1])
+            data = tracks.get(timeout=2)
+            self.assertIn(data[:FRAME_BYTES], self.sent.values())
+            self.assertEqual(data[FRAME_BYTES:], SILENCE)
+            self.stop_session(guest)
+
+    def test_split_gains_do_not_wrap(self):
+        from audio_tracks import Mixer
+        mixer = Mixer()
+        mixer.gains = [0, 50, 150]
+        self.assertEqual(mixer.adjust(self.sent[1], 0), SILENCE)
+        self.assertEqual(mixer.adjust(self.sent[2], 1), self.sent[1])
+        self.assertEqual(mixer.adjust(struct.pack('<h', -30000), 2), struct.pack('<h', -32768))
 
     def test_guest_requires_remote_proof_before_opening_audio(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -141,6 +179,45 @@ class DuplexTests(unittest.TestCase):
         stdout = f'{own} [PID 42]\n{other}\n'.encode('utf-8')
         with patch('lan_duplex.subprocess.run', return_value=Mock(returncode=0, stdout=stdout)):
             self.assertEqual(playback_applications(), [other])
+
+    def test_one_way_sender_uses_existing_receiver_and_can_mute_only_the_microphone(self):
+        receiver = Receiver('127.0.0.1', 0, 'test code', output_device=2)
+        self.enterContext(patch('lan_audio.open_live_output', self.output))
+        capture = self.enterContext(patch('lan_duplex.PlaybackCapture'))
+        capture.return_value.__enter__.return_value.read.return_value = self.sent[2]
+        receiver.start()
+        self.addCleanup(receiver.stop)
+        for source, microphone in [('application', False), ('system', True), ('', True)]:
+            with self.subTest(source=source):
+                stop = threading.Event()
+                muted = threading.Event()
+                worker = threading.Thread(target=send_live, args=('127.0.0.1', receiver.port, 'test code', stop, 1),
+                                          kwargs=dict(microphone=microphone, playback=source,
+                                                      application='game.exe', mic_muted=muted))
+                worker.start()
+                try:
+                    playback = self.sent[2] if source else SILENCE
+                    voice = self.sent[1] if microphone else SILENCE
+                    self.expect_frame(2, mix_audio(voice, playback))
+                    if source:
+                        capture.assert_called_with(source, 'game.exe')
+                    if microphone:
+                        muted.set()
+                        self.expect_frame(2, playback)
+                        muted.clear()
+                        self.expect_frame(2, mix_audio(voice, playback))
+                finally:
+                    stop.set()
+                    worker.join(3)
+                    self.assertFalse(worker.is_alive())
+
+    def test_send_requires_an_audio_source_and_valid_application(self):
+        with patch('lan_audio.connect') as connect:
+            with self.assertRaisesRegex(ValueError, '麦克风'):
+                send_live('127.0.0.1', 0, 'test', threading.Event(), microphone=False)
+            with self.assertRaisesRegex(ValueError, '软件音源'):
+                send_live('127.0.0.1', 0, 'test', threading.Event(), playback='application')
+            connect.assert_not_called()
 
     def test_stop_interrupts_pending_pairing(self):
         host = self.session(1, listen=True)

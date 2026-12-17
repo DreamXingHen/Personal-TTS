@@ -29,6 +29,7 @@ BASE = 'http://127.0.0.1:%d' % PORT
 BG, SURFACE, FIELD = '#0f1220', '#181c2e', '#111525'
 FG, DIM, EDGE, ACCENT = '#e8e9f3', '#a6aec6', '#323b58', '#5459cc'
 FONT = ('Microsoft YaHei UI', 9)
+DUPLEX_PLAYBACK_SOURCES = ('', 'application', 'system')
 
 
 def configure_appearance(root):
@@ -56,6 +57,11 @@ def configure_appearance(root):
                     bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
     style.map('Primary.TButton',
               background=[('disabled', '#252c47'), ('pressed', '#4449b6'), ('active', '#666ce0')])
+    style.configure('TCheckbutton', background=SURFACE, foreground=FG, font=FONT, padding=(0, 3))
+    style.map('TCheckbutton', background=[('active', SURFACE)], foreground=[('disabled', '#888fa9')])
+    style.configure('Horizontal.TScale', background=SURFACE, troughcolor=FIELD)
+    style.configure('Horizontal.TProgressbar', background='#60d9b8', troughcolor=FIELD,
+                    bordercolor=FIELD, lightcolor='#60d9b8', darkcolor='#60d9b8')
     for name in ('TEntry', 'TCombobox'):
         style.configure(name, fieldbackground=FIELD, foreground=FG, background='#252c47',
                         bordercolor=EDGE, lightcolor=FIELD, darkcolor=FIELD,
@@ -210,8 +216,12 @@ class Panel:
             self.port_fallback = True
         root.title('Personal-TTS')
         root.configure(bg=BG)
-        root.geometry('690x500')
-        root.minsize(640, 490)
+        # Tk's font scaling and window dimensions use different units.
+        scale = max(1., float(root.tk.call('tk', 'scaling')) * .75)
+        width = min(root.winfo_screenwidth() - 32, max(710, round(520 * scale)))
+        height = min(root.winfo_screenheight() - 100, round(550 + 270 * (scale - 1)))
+        root.geometry(f'{min(root.winfo_screenwidth() - 32, max(840, width))}x{max(580, height)}')
+        root.minsize(width, height)
         configure_appearance(root)
 
         header = tk.Frame(root, bg=BG)
@@ -267,7 +277,7 @@ class Panel:
         self.status = ttk.Label(tts, text='检测中…', style='Muted.TLabel', wraplength=520)
         self.status.pack(fill='x', pady=(0, 12))
         ttk.Label(tts, text='输入文字').pack(anchor='w', pady=(0, 6))
-        self.text = tk.Text(tts, height=6, font=('Microsoft YaHei UI', 11), bg=FIELD,
+        self.text = tk.Text(tts, width=1, height=6, font=('Microsoft YaHei UI', 11), bg=FIELD,
                             fg=FG, insertbackground=FG, relief='flat', wrap='word',
                             selectbackground=ACCENT, padx=12, pady=9,
                             highlightthickness=1, highlightbackground=EDGE, highlightcolor='#8289f4')
@@ -287,14 +297,52 @@ class Panel:
         row = ttk.Frame(lan)
         row.pack(fill='x')
         ttk.Label(row, text='通讯模式').pack(side='left')
-        self.communication_mode = ttk.Combobox(row, state='readonly', values=['接收', '发送麦克风', '实时互连'], width=13)
-        self.communication_mode.current(0)
+        self.communication_mode = ttk.Combobox(row, state='readonly', values=['接收', '发送', '实时互连'], width=13)
+        saved = self.lan.duplex_audio
+        self.communication_mode.current(next((i for i in (1, 2) if saved.get('mode') == i), 0))
         self.communication_mode.pack(side='left', padx=(10, 0))
-        self.button(row, '暂停', self.stop_communication).pack(side='right')
+        self.communication_stop = self.button(row, '暂停', self.stop_communication)
+        self.communication_stop.pack(side='right')
         self.communication_start = self.button(row, '启动', self.start_communication, primary=True)
         self.communication_start.pack(side='right', padx=(0, 8))
+        row = ttk.Frame(lan)
+        row.pack(fill='x', pady=(8, 0))
+        self.split = tk.BooleanVar(value=saved.get('split') is True)
+        self.retry = tk.BooleanVar(value=saved.get('retry') is True)
+        self.split_check = ttk.Checkbutton(row, text='双端分轨 · LiveWatch', variable=self.split, command=self.update_duplex_options)
+        self.split_check.pack(side='left')
+        self.retry_check = ttk.Checkbutton(row, text='互连断线重连', variable=self.retry)
+        self.retry_check.pack(side='right')
+        self.route_hint = ttk.Label(lan, foreground=DIM, wraplength=width - 100, justify='left')
+        self.route_hint.pack(anchor='w', pady=(5, 0))
+        levels = ttk.Frame(self.main_tabs, padding=18)
+        self.main_tabs.add(levels, text='通讯音量')
+        ttk.Label(levels, text='电平和音量 · 分轨供 LiveWatch 读取的声音不受本地播放音量影响', foreground=DIM).pack(anchor='w', pady=12)
+        self.meters, self.level_controls = [], []
+        for index, title in enumerate(('发送麦克风', '发送播放声', '本地播放')):
+            row = ttk.Frame(levels)
+            row.pack(fill='x', pady=12)
+            ttk.Label(row, text=title, width=10).pack(side='left')
+            meter = ttk.Progressbar(row, maximum=32768, length=100)
+            meter.pack(side='left', padx=6)
+            self.meters.append(meter)
+            gain = saved.get('gain' + str(index), 100)
+            self.lan.mixer.gains[index] = gain if type(gain) is int and 0 <= gain <= 150 else 100
+            label = ttk.Label(row, width=5, text=f'{self.lan.mixer.gains[index]}%')
+            label.pack(side='right')
+            def adjust(value, i=index, target=label):
+                self.lan.mixer.gains[i] = round(float(value))
+                target.configure(text=f'{self.lan.mixer.gains[i]}%')
+            scale = ttk.Scale(row, from_=0, to=150, command=adjust, value=self.lan.mixer.gains[index])
+            scale.pack(side='left', fill='x', expand=True, padx=6)
+            self.level_controls.append(scale)
+        self.button(levels, '恢复 100%', self.reset_levels).pack(anchor='e', pady=(4, 12))
+        ttk.Label(levels, text='调到 0% 可静音，超过 100% 可能失真。仅影响本面板的实时通讯。', foreground=DIM,
+                  wraplength=580).pack(anchor='w')
+        ttk.Label(levels, textvariable=self.lan.status, wraplength=580).pack(anchor='w', pady=10)
+        self.refresh_meters()
         self.communication_separator = ttk.Separator(lan)
-        self.communication_separator.pack(fill='x', pady=14)
+        self.communication_separator.pack(fill='x', pady=9)
         ttk.Label(lan, textvariable=self.lan.status, foreground=DIM,
                   wraplength=520, justify='left').pack(anchor='w')
         self.build_duplex_options(lan)
@@ -304,22 +352,34 @@ class Panel:
         self.show_main()
         self.refresh()
 
+    def reset_levels(self):
+        for control in self.level_controls:
+            control.set(100)
+
+    def refresh_meters(self):
+        for meter, (peak, stamp) in zip(self.meters, self.lan.mixer.peaks):
+            meter['value'] = peak if time.monotonic() - stamp < .25 else 0
+        self.lan.window.after(100, self.refresh_meters)
+
     def build_duplex_options(self, parent):
         self.duplex_options = ttk.Frame(parent)
-        row = ttk.Frame(self.duplex_options)
+        self.pairing_options = ttk.Frame(self.duplex_options)
+        row = ttk.Frame(self.pairing_options)
         row.pack(fill='x', pady=(0, 8))
         ttk.Label(row, text='配对方式').pack(side='left', padx=(0, 8))
         self.duplex_role = ttk.Combobox(row, values=['等待对方', '连接对方'], state='readonly', width=12)
-        self.duplex_role.current(0)
+        self.duplex_role.current(1 if self.lan.duplex_audio.get('role') == 1 else 0)
         self.duplex_role.pack(side='left')
         self.duplex_role.bind('<<ComboboxSelected>>', lambda _: self.update_duplex_options())
-        self.duplex_role_hint = ttk.Label(self.duplex_options, foreground=DIM, wraplength=520)
+        self.duplex_role_hint = ttk.Label(self.pairing_options, foreground=DIM, wraplength=520)
         self.duplex_role_hint.pack(anchor='w', pady=(0, 12))
 
         row = ttk.Frame(self.duplex_options)
+        self.microphone_row = row
         row.pack(fill='x', pady=(0, 8))
-        self.duplex_mic = tk.BooleanVar(value=True)
-        self.duplex_mic_check = ttk.Checkbutton(row, text='发送麦克风', variable=self.duplex_mic)
+        self.duplex_mic = tk.BooleanVar(value=self.lan.duplex_audio.get('microphone') is not False)
+        self.duplex_mic_check = ttk.Checkbutton(row, text='发送麦克风', variable=self.duplex_mic,
+                                               command=self.update_duplex_options)
         self.duplex_mic_check.pack(side='left')
         self.duplex_mute_button = self.button(row, '麦克风静音', self.toggle_duplex_mute)
         self.duplex_mute_button.pack(side='left', padx=(8, 0))
@@ -329,44 +389,83 @@ class Panel:
         ttk.Label(row, text='发送播放声音').pack(side='left', padx=(0, 8))
         self.duplex_playback = ttk.Combobox(row, values=['关闭', '指定软件', '所有软件播放'],
                                            state='readonly', width=15)
-        self.duplex_playback.current(0)
+        saved_source = self.lan.duplex_audio.get('playback')
+        self.duplex_playback.current(DUPLEX_PLAYBACK_SOURCES.index(saved_source)
+                                     if saved_source in DUPLEX_PLAYBACK_SOURCES else 0)
         self.duplex_playback.pack(side='left')
         self.duplex_playback.bind('<<ComboboxSelected>>', self.change_duplex_playback)
         self.duplex_app_row = ttk.Frame(self.duplex_options)
-        self.duplex_app = ttk.Combobox(self.duplex_app_row, state='readonly', width=32)
-        self.duplex_app.pack(side='left', padx=(0, 8))
+        self.duplex_app = ttk.Combobox(self.duplex_app_row, state='readonly', width=20)
+        saved_application = self.lan.duplex_audio.get('application')
+        if isinstance(saved_application, str):
+            self.duplex_app.set(saved_application)
+        self.duplex_app.pack(side='left', fill='x', expand=True, padx=(0, 8))
         self.duplex_refresh = self.button(self.duplex_app_row, '刷新软件', self.refresh_duplex_apps)
         self.duplex_refresh.pack(side='left')
 
-        self.communication_mode.bind('<<ComboboxSelected>>', lambda _: self.update_duplex_options())
+        self.duplex_audio_hint = ttk.Label(self.duplex_options, foreground=DIM, wraplength=520)
+        self.duplex_audio_hint.pack(anchor='w')
+        self.communication_mode.bind('<<ComboboxSelected>>', self.change_duplex_playback)
         self.update_duplex_options()
 
     def update_duplex_options(self):
-        active = self.lan.duplex
-        if self.communication_mode.current() == 2:
+        mode = self.communication_mode.current()
+        active = self.lan.duplex or self.lan.live_stop
+        if mode in (1, 2):
             self.duplex_options.pack(fill='x', before=self.communication_separator, pady=(14, 0))
         else:
             self.duplex_options.pack_forget()
+        if mode == 2:
+            self.pairing_options.pack(fill='x', before=self.microphone_row)
+        else:
+            self.pairing_options.pack_forget()
         if self.duplex_playback.current() == 1:
             self.duplex_app_row.pack(fill='x')
         else:
             self.duplex_app_row.pack_forget()
+        no_source = not self.duplex_mic.get() and self.duplex_playback.current() == 0
+        if self.duplex_playback.current() == 0:
+            hint = '当前只发送麦克风。'
+            if no_source:
+                hint = '当前仅收听。' if mode == 2 else '请勾选发送麦克风，或选择要发送的播放声音。'
+            self.duplex_audio_hint.configure(text=hint)
+            self.duplex_audio_hint.pack(anchor='w')
+        else:
+            self.duplex_audio_hint.pack_forget()
         self.duplex_role_hint.configure(text=(
             '在通讯设置填配对码。等待方可填写对方 IP 限定配对。' if self.duplex_role.current() == 0 else
             '在通讯设置填写等待方的 IP 和相同的配对码。'
         ))
-        for field in (self.communication_mode, self.duplex_role, self.duplex_playback, self.duplex_app):
+        hints = ('接收对方声音。分轨需发送端同时开启，在本机 LiveWatch 选择远端麦克风或播放声。',
+                 '发送到对方的接收端。分轨需两端开启，供对方 LiveWatch 单独选轨。',
+                 '一对一双向传输。两端分轨设置须一致，连接后可在 LiveWatch 单独选轨。')
+        plain = ('等待对方发送音频。要接入 LiveWatch 的远端音源，请两端开启分轨。',
+                 '按下方选择发送一路或混音。对方使用「接收」模式。',
+                 '一对一双向传输。当前为混音，请确认对方也已关闭分轨。')
+        self.route_hint.configure(text=(hints if self.split.get() else plain)[mode])
+        self.communication_stop.configure(state='normal' if active or self.lan.receiver else 'disabled')
+        self.split_check.configure(state='disabled' if active or self.lan.receiver else 'normal')
+        if mode == 2:
+            self.retry_check.pack(side='right')
+            self.retry_check.configure(state='disabled' if active else 'normal')
+        else:
+            self.retry_check.pack_forget()
+        self.communication_mode.configure(state='disabled' if active or self.lan.receiver else 'readonly')
+        for field in (self.duplex_role, self.duplex_playback, self.duplex_app):
             field.configure(state='disabled' if active else 'readonly')
-        for field in (self.duplex_mic_check, self.duplex_refresh, self.communication_start):
+        for field in (self.duplex_mic_check, self.duplex_refresh):
             field.configure(state='disabled' if active else 'normal')
+        blocked = active or self.lan.receiver or (mode == 1 and no_source)
+        self.communication_start.configure(state='disabled' if blocked else 'normal')
+        muted = self.lan.duplex.mic_muted if self.lan.duplex else self.lan.live_mic_muted
         self.duplex_mute_button.configure(
-            state='normal' if active and active.microphone else 'disabled',
-            text='取消静音' if active and active.mic_muted.is_set() else '麦克风静音',
+            state='normal' if active and self.duplex_mic.get() else 'disabled',
+            text='取消静音' if active and muted.is_set() else '麦克风静音',
         )
 
     def change_duplex_playback(self, _event):
         self.update_duplex_options()
-        if self.duplex_playback.current() == 1 and not self.duplex_app['values']:
+        if self.communication_mode.current() in (1, 2) and self.duplex_playback.current() == 1 and not self.duplex_app['values']:
             self.refresh_duplex_apps()
 
     def refresh_duplex_apps(self):
@@ -374,21 +473,24 @@ class Panel:
 
         try:
             applications = playback_applications()
-            previous = self.duplex_app.get()
+            previous = self.duplex_app.get() or self.lan.duplex_audio.get('application', '')
             self.duplex_app['values'] = applications
+            self.lan.duplex_audio['application'] = previous
             self.duplex_app.set(previous if previous in applications else '')
             if not applications:
                 self.lan.status.set('未找到正在运行的软件音源')
+            elif previous and previous not in applications:
+                self.lan.status.set('上次选中的软件音源已变化，请重新选择')
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             self.lan.status.set(f'音源列表读取失败：{error}')
 
     def toggle_duplex_mute(self):
-        active = self.lan.duplex
-        if active and active.microphone:
-            if active.mic_muted.is_set():
-                active.mic_muted.clear()
+        if (self.lan.duplex or self.lan.live_stop) and self.duplex_mic.get():
+            muted = self.lan.duplex.mic_muted if self.lan.duplex else self.lan.live_mic_muted
+            if muted.is_set():
+                muted.clear()
             else:
-                active.mic_muted.set()
+                muted.set()
             self.update_duplex_options()
 
     def show_settings(self):
@@ -421,23 +523,22 @@ class Panel:
         self.play_button.configure(state='normal' if self.ready and available else 'disabled')
 
     def start_communication(self):
+        self.lan.split, self.lan.retry = self.split.get(), self.retry.get()
         mode = self.communication_mode.current()
-        if mode == 2:
-            self.lan.start_duplex(
-                listen=self.duplex_role.current() == 0, microphone=self.duplex_mic.get(),
-                playback=('', 'application', 'system')[self.duplex_playback.current()],
-                application=self.duplex_app.get(), on_change=self.update_duplex_options,
-            )
-        elif mode == 0:
-            if self.lan.live_stop:
-                self.lan.status.set('请先暂停麦克风发送')
-                return
+        if self.lan.receiver or self.lan.live_stop or self.lan.duplex:
+            self.lan.status.set('请先暂停当前通讯')
+            return
+        if mode == 0:
             self.lan.start_receive()
+            self.update_duplex_options()
+            return
+        options = dict(microphone=self.duplex_mic.get(),
+                       playback=DUPLEX_PLAYBACK_SOURCES[self.duplex_playback.current()],
+                       application=self.duplex_app.get(), on_change=self.update_duplex_options)
+        if mode == 2:
+            self.lan.start_duplex(listen=self.duplex_role.current() == 0, **options)
         else:
-            if self.lan.receiver:
-                self.lan.status.set('请先暂停接收')
-                return
-            self.lan.start_live()
+            self.lan.start_live(**options)
 
     def stop_communication(self):
         if self.lan.duplex:
@@ -446,6 +547,7 @@ class Panel:
             self.lan.stop_live()
         elif self.lan.receiver:
             self.lan.stop_receive()
+            self.update_duplex_options()
 
     def button(self, parent, text, command, *, primary=False):
         def invoke():
@@ -536,6 +638,12 @@ class Panel:
         os.startfile(str(path))
 
     def close(self):
+        self.lan.duplex_audio = {'mode': self.communication_mode.current(), 'role': self.duplex_role.current(),
+                                 'split': self.split.get(), 'retry': self.retry.get(),
+                                 **{'gain' + str(i): n for i, n in enumerate(self.lan.mixer.gains)},
+                                 'microphone': self.duplex_mic.get(),
+                                 'playback': DUPLEX_PLAYBACK_SOURCES[self.duplex_playback.current()],
+                                 'application': self.duplex_app.get() or self.lan.duplex_audio.get('application', '')}
         self.lan.close()
         self.root.destroy()
 

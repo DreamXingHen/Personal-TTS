@@ -17,7 +17,7 @@
 - 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，对方电脑播放文字用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”选项不控制 MCP 的 `speak`、`play`。
 - 选择音色前调用 `tts_voices`，使用返回的实际名称，不要假设示例名称存在。指定 `voice` 的合成会改变共享 TTS 服务当前默认音色；与界面或其他客户端共用时要考虑这个影响。
 - `lan_status` 只查看当前 MCP 进程启动的接收器和麦克风；无法反映控制面板或另一个 MCP 进程的状态。进程退出后，该进程的接收和麦克风发送会停止。控制面板和 MCP 的接收器同端口不能同时监听。
-- 「实时互连」由控制面板启动。通过 MCP 发送 TTS、WAV 或麦克风时，对端仍使用「接收」或 `lan_receive_start`。等候互连配对和 MCP 接收器需使用不同端口。
+- 「实时互连」、双端分轨、断线重连和三路音量由控制面板管理，MCP 麦克风发送保持单路。要给 LiveWatch 提供远端麦克风和播放声，请用两端面板开启分轨，详见[局域网配置](LAN.md)。通过 MCP 发送 TTS、WAV 或麦克风时，对端仍使用「接收」或 `lan_receive_start`。等候互连配对和 MCP 接收器需使用不同端口。
 - 工具成功返回 `isError: false`，`content` 中是 JSON 文本；失败返回 `isError: true`，文本以“调用失败：”开头，并非 JSON。未知工具等协议级错误在 JSON-RPC `error` 中。不要仅凭调用结束判断业务成功，尤其麦克风启动需要再查看状态。
 - 慎用 `tts_stop`：它会停止本机共享服务并中断合成。`speak` 默认使用精确到秒的时间命名，文件名重名时自动追加 `_1`、`_2` 等，不覆盖已有文件；返回 `file` 为实际路径。此服务最多同时处理 8 个工具调用，不支持请求级取消、进度通知。
 
@@ -96,7 +96,7 @@
 
 | 工具 | 参数 | 成功时返回及效果 |
 | --- | --- | --- |
-| `lan_test` | 必填 `ip`、`pairing_code`；可选 `port` | 连接并验证接收端；返回 `connected`、`ip`、`port`，不播放声音。 |
+| `lan_test` | 必填 `ip`、`pairing_code`；可选 `port` | 验证接收端或正在等待配对的互连端，成功只说明可连接且配对码正确，不代表已建立互连或对方支持分轨。返回 `connected`、`ip`、`port`，不播放声音。 |
 | `lan_send_wav` | 必填 `ip`、`pairing_code`、`file`；可选 `port` | 发送服务器所在电脑的 WAV 文件并等待对方播放完成，最大 32 MiB；返回 `sent`、`ip`、`port`、`bytes`、绝对 `file`。无需模型。 |
 | `lan_send_tts` | 必填 `ip`、`pairing_code`、`text`；可选 `port`、`voice`、`language`、`temperature`、`seed`、`max_steps` | 合成 WAV 并发送、等待播放完成；生成音频限 32 MiB。返回 `sent`、`ip`、`port`、`bytes`、`synthesis_seconds`。需要发送端模型。 |
 | `lan_mic_start` | 必填 `ip`、`pairing_code`；可选 `port`、`input_device`、`duration_seconds` | 启动后台麦克风发送；时长默认 60 秒，范围 1–300 秒。返回 `started`、`state`、`duration_seconds`、`note`；启动中不代表连接成功，须查 `lan_status`。无需模型。 |

@@ -1,4 +1,6 @@
 """Model-independent LAN audio transport and Tk interface (Windows)."""
+from contextlib import nullcontext
+from audio_tracks import publisher, Mixer
 import hashlib
 import hmac
 import io
@@ -70,7 +72,8 @@ def send_audio(host, port, secret, data):
         if answer != 'ok': raise RuntimeError(answer)
 
 class Receiver:
-    def __init__(self, host, port, secret, on_audio=None, output_device=None, on_status=None):
+    def __init__(self, host, port, secret, on_audio=None, output_device=None, on_status=None, *, split=False, mixer=None):
+        self.split, self.mixer = split, mixer
         if not secret: raise ValueError('配对码不能为空')
         self.host, self.port, self.secret = host, port, secret
         self.on_audio = on_audio or self.play_wav
@@ -109,7 +112,14 @@ class Receiver:
                 if not authenticate_server(conn, self.secret): return
                 mode = recv_frame(conn, 16)
                 logger.info('接收连接 地址=%s 类型=%s', addr[0], mode.decode('ascii', 'replace'))
-                self.on_status('来自 %s 的音频' % addr[0])
+                if mode == b'ping':
+                    self.on_status('连接测试通过 · %s' % addr[0])
+                elif mode == b'live_split':
+                    self.on_status('分轨接收 · %s · 麦克风与播放声独立' % addr[0])
+                elif mode == b'live' and self.split:
+                    self.on_status('收到普通音频 · LiveWatch 无法单独选轨，请在发送端开启分轨')
+                else:
+                    self.on_status('来自 %s 的音频' % addr[0])
                 if mode in (b'live', b'live_ack'):
                     # A TTS stream can pause while the model generates its next
                     # segment; do not apply the authentication read timeout.
@@ -124,6 +134,11 @@ class Receiver:
                     data = recv_frame(conn)
                     self.on_audio(data)
                     send_frame(conn, b'ok')
+                elif mode == b'live_split':
+                    if not self.split:
+                        raise ValueError('请在接收端开启分轨')
+                    with open_live_output(self.output_device) as stream:
+                        play_live_frames(conn, stream, self.stopped, split=True, mixer=self.mixer, acknowledge=True)
                 elif mode == b'live':
                     self.play_live(conn)
                 elif mode == b'live_ack':
@@ -168,7 +183,7 @@ class Receiver:
 
     def play_live(self, conn):
         with open_live_output(self.output_device) as stream:
-            play_live_frames(conn, stream, self.stopped)
+            play_live_frames(conn, stream, self.stopped, mixer=self.mixer)
 
     def stop(self):
         self.stopped.set()
@@ -192,21 +207,40 @@ def open_live_output(device):
     import sounddevice as sd
     return sd.RawOutputStream(samplerate=RATE, channels=1, dtype='int16', device=device, blocksize=BLOCK)
 
-def play_live_frames(sock, stream, stop, muted=None):
-    while not stop.is_set():
-        data = recv_frame(sock, BLOCK * 2)
-        if not data: break
-        if len(data) % 2: raise ValueError('音频数据不完整')
-        if muted is None or not muted.is_set():
-            stream.write(data)
+def play_live_frames(sock, stream, stop, muted=None, *, split=False, mixer=None, acknowledge=False):
+    from lan_duplex import mix_audio
+    with publisher() if split else nullcontext() as publish:
+        if acknowledge:
+            send_frame(sock, b'ready')
+        while not stop.is_set():
+            data = recv_frame(sock, BLOCK * (4 if split else 2))
+            if not data:
+                break
+            if len(data) % 2 or (split and len(data) != BLOCK * 4):
+                raise ValueError('音频数据不完整')
+            if split:
+                publish(data)
+                data = mix_audio(data[:BLOCK * 2], data[BLOCK * 2:])
+            if muted is None or not muted.is_set():
+                stream.write(mixer.adjust(data, 2) if mixer else data)
 
-def send_live(host, port, secret, stop, device=None):
-    with connect(host, port, secret, 'live') as sock:
+def send_live(host, port, secret, stop, device=None, *, microphone=True, playback='', application='', mic_muted=None, split=False, mixer=None):
+    from lan_duplex import send_input_frames, validate_playback
+
+    validate_playback(playback, application)
+    if not microphone and not playback:
+        raise ValueError('请勾选发送麦克风，或选择要发送的播放声音')
+    with connect(host, port, secret, 'live_split' if split else 'live') as sock:
+        if split:
+            try:
+                if recv_frame(sock, 16) != b'ready':
+                    raise ValueError('接收端未准备好')
+            except EOFError as error:
+                raise ValueError('请确认接收端已更新并启用分轨，且音频设备可用') from error
         sock.settimeout(3)
-        with open_live_input(device) as stream:
-            while not stop.is_set():
-                data, overflow = stream.read(BLOCK)
-                send_frame(sock, bytes(data))
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_input_frames(sock, stop, microphone=microphone, device=device, playback=playback,
+                          application=application, mic_muted=mic_muted, split=split, mixer=mixer)
         send_frame(sock, b'')
 
 def local_addresses():
@@ -225,15 +259,23 @@ class LanWindow:
         self.window = parent
         self.receiver = None
         self.live_stop = None
+        self.live_mic_muted = threading.Event()
         self.duplex = None
         self.status = tk.StringVar(value='接收已关闭')
         self.host = tk.StringVar(value='')
         self.port = tk.StringVar(value=str(PORT))
         self.secret = tk.StringVar(value='')
+        self.mixer = Mixer()
+        self.split = False
+        self.retry = False
+        self.duplex_audio = {}
         try:
             saved = json.loads((self.out_dir / 'lan_settings.json').read_text(encoding='utf-8'))
-            self.host.set(str(saved.get('host', '')))
-            self.port.set(str(saved.get('port', PORT)))
+            if isinstance(saved, dict):
+                self.host.set(str(saved.get('host', '')))
+                self.port.set(str(saved.get('port', PORT)))
+                if isinstance(saved.get('duplex_audio'), dict):
+                    self.duplex_audio = saved['duplex_audio']
         except (OSError, ValueError, TypeError):
             pass
         frame = ttk.Frame(self.window, padding=18)
@@ -296,12 +338,24 @@ class LanWindow:
             self.inputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_input_channels'] > 0]
             self.outputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_output_channels'] > 0]
             for box, items in [(self.input, self.inputs), (self.output, self.outputs)]:
+                key = 'input' if box is self.input else 'output'
+                selected = box.get() or self.duplex_audio.get(key, '')
                 box['values'] = ['系统默认'] + ['%d: %s' % item for item in items]
-                box.current(0)
+                if selected in box['values']:
+                    box.set(selected)
+                else:
+                    name = str(selected).partition(': ')[2]
+                    matches = [n for n, item in enumerate(items, 1) if item[1] == name]
+                    if name and len(matches) != 1:
+                        box.set('请重新选择设备')
+                    else:
+                        box.current(matches[0] if matches else 0)
         except Exception as exc: self.set_status('音频设备不可用：%s' % exc)
 
     def selected_device(self, box, devices):
         index = box.current()
+        if index < 0:
+            raise ValueError('上次选定的设备已变化，请重新选择')
         return devices[index - 1][0] if index > 0 else None
 
     def params(self):
@@ -323,7 +377,7 @@ class LanWindow:
             if self.receiver: raise ValueError('接收已经开启')
             secret, port = self.secret.get(), int(self.port.get())
             if not 1 <= port <= 65535: raise ValueError('端口应为 1–65535')
-            receiver = Receiver('0.0.0.0', port, secret, output_device=self.selected_device(self.output, self.outputs), on_status=self.set_status)
+            receiver = Receiver('0.0.0.0', port, secret, output_device=self.selected_device(self.output, self.outputs), on_status=self.set_status, split=self.split, mixer=self.mixer)
             receiver.start(); self.receiver = receiver
             self.status.set('接收已开启，端口 %d' % receiver.port)
         except Exception as exc:
@@ -364,21 +418,55 @@ class LanWindow:
         def test():
             with connect(*params, 'ping') as sock:
                 if recv_frame(sock, 32) != b'ok': raise RuntimeError('接收端无响应')
-        self.run(test, '连接成功')
+        self.run(test, '连接测试通过 · 请确认双方通讯模式与分轨选项匹配')
 
-    def start_live(self):
+    def start_live(self, *, microphone=True, playback='', application='', on_change=None):
+        from lan_duplex import validate_playback
+
         try:
-            if self.live_stop: raise ValueError('正在讲话')
+            if self.receiver or self.live_stop or self.duplex:
+                raise ValueError('请先暂停当前通讯')
+            validate_playback(playback, application)
+            if not microphone and not playback:
+                raise ValueError('请勾选发送麦克风，或选择要发送的播放声音')
             params = self.params()
-            device = self.selected_device(self.input, self.inputs)
-        except Exception as exc: self.status.set(str(exc)); return
-        stop = threading.Event(); self.live_stop = stop
-        self.status.set('正在发送麦克风声音…')
+            device = self.selected_device(self.input, self.inputs) if microphone else None
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        stop = threading.Event()
+        self.live_stop = stop
+        self.live_mic_muted.clear()
+        result = SimpleQueue()
+        sources = ['麦克风'] if microphone else []
+        if playback:
+            sources.append('所有软件播放' if playback == 'system' else application)
+        self.status.set('正在发送：' + ' + '.join(sources))
+        if on_change:
+            on_change()
+
         def work():
-            try: send_live(*params, stop, device); self.set_status('讲话已停止')
-            except Exception as exc: self.set_status('讲话失败：%s' % exc)
-            finally: self.live_stop = None
+            try:
+                send_live(*params, stop, device, microphone=microphone, playback=playback,
+                          application=application, mic_muted=self.live_mic_muted, split=self.split, mixer=self.mixer)
+                result.put('发送已停止')
+            except Exception as exc:
+                result.put(f'发送失败：{exc}')
+
+        def poll():
+            try:
+                message = result.get_nowait()
+            except Empty:
+                self.window.after(80, poll)
+                return
+            self.live_stop = None
+            self.live_mic_muted.clear()
+            self.status.set(message)
+            if on_change:
+                on_change()
+
         threading.Thread(target=work, daemon=True).start()
+        self.window.after(80, poll)
 
     def stop_live(self):
         if self.live_stop: self.live_stop.set()
@@ -397,8 +485,9 @@ class LanWindow:
             session = DuplexSession(
                 listen=listen, peer=self.host.get().strip(), port=port, secret=self.secret.get(),
                 microphone=microphone, playback=playback, application=application,
-                input_device=self.selected_device(self.input, self.inputs),
+                input_device=self.selected_device(self.input, self.inputs) if microphone else None,
                 output_device=self.selected_device(self.output, self.outputs), on_status=messages.put,
+                split=self.split, mixer=self.mixer, retry=self.retry,
             )
             session.start()
         except (OSError, ValueError) as error:
@@ -452,7 +541,9 @@ class LanWindow:
     def close(self):
         try:
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            (self.out_dir / 'lan_settings.json').write_text(json.dumps({'host': self.host.get().strip(), 'port': self.port.get()}, ensure_ascii=False), encoding='utf-8')
+            self.duplex_audio.update(input=self.input.get(), output=self.output.get())
+            settings = {'host': self.host.get().strip(), 'port': self.port.get(), 'duplex_audio': self.duplex_audio}
+            (self.out_dir / 'lan_settings.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         except OSError:
             pass
         self.stop_duplex(); self.stop_live(); self.stop_receive()
