@@ -648,6 +648,13 @@ class Panel:
         self.root.destroy()
 
     def do_start(self):
+        self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
+        self.update_voice_options(self.offline_voices)
+        if not self.offline_voices:
+            self.status.config(text='请先在音色目录添加 WAV 和同名的 UTF-8 原文 TXT。局域网通讯可直接使用。')
+            if messagebox.askyesno('添加音色', '尚无可用音色。请放入自己的 WAV 和同名 TXT 原文，再点「刷新音色」。现在打开音色目录吗？', parent=self.root):
+                self.open_dir(VOICE_DIR)
+            return
         self.status.config(text='正在启动并加载模型…')
         self.async_call(start_service, lambda msg: self.status.config(text=msg))
 

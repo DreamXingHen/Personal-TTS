@@ -21,6 +21,12 @@ class CommunicationPanelTests(unittest.TestCase):
             root.withdraw()
             self.addCleanup(self.destroy_window, root)
             ui = panel.Panel(root)
+            with patch.object(panel, 'VOICE_DIR', Path(directory)), \
+                    patch.object(panel.messagebox, 'askyesno', return_value=False) as prompt, \
+                    patch.object(ui, 'async_call') as start:
+                ui.do_start()
+                prompt.assert_called_once()
+                start.assert_not_called()
             for mode in range(3):
                 ui.communication_mode.current(mode)
                 ui.update_duplex_options()

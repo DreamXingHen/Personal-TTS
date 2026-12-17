@@ -1,11 +1,13 @@
 # Personal-TTS
 
-本地语音合成和局域网音频收发工具。Windows x64 便携目录包含 Python、Qwen3-TTS 模型、参考音色、控制面板、HTTP 服务和 stdio MCP 服务。
+首选[下载 Windows x64 便携版](https://github.com/DreamXingHen/Personal-TTS/releases/latest)。在 Assets 中选 Personal-TTS-Windows-x64-Portable.zip，完整解压后运行 Personal-TTS.exe。Code → Download ZIP 和 Source code 只提供源码，不含完整运行环境。
+
+本地语音合成和局域网音频收发工具。Windows x64 便携目录包含 Python、Qwen3-TTS 模型、控制面板、HTTP 服务和 stdio MCP 服务。
 
 ## 快速开始
 
 1. 保留完整目录结构，双击 `Personal-TTS.exe`，也可以使用 `打开控制面板.bat`。EXE 是便携目录启动器，需与 `app/` 和 `python/` 放在同一目录。
-2. 在「语音合成」页点击「启动服务」，等待就绪后输入文字、选择播放目的地，再点击「播放」。服务启动后，同一按钮显示「停止服务」。
+2. 仅使用局域网通讯可跳过这一步。语音合成前请先按 [音色设置](voice/README.md) 放入自己有权使用的 WAV 和同名 TXT。在「语音合成」页点击「启动服务」，等待就绪后输入文字、选择播放目的地，再点击「播放」。服务启动后，同一按钮显示「停止服务」。
 3. 在「局域网通讯」页选择「接收」「发送」或「实时互连」，再点击「启动」或「暂停」。IP、端口、配对码和设备在「设置 → 通讯设置」中。
 4. 要把控制面板合成的语音发到另一台电脑，请选择“局域网播放”，并在通讯设置中填写对方信息。接收端须先开启接收。
 
@@ -53,7 +55,7 @@
 
 便携包包含 `app/process-audio.exe`。需要重建时，按 [process_audio.cpp](scripts/process_audio.cpp) 开头的 x64 MinGW-w64 命令编译。
 
-源码、说明、测试、启动脚本及 EXE 同步到本机 GitHub 工作目录。已有的参考音色示例和随源码分发的局域网依赖可继续使用。
+源码、说明、测试、启动脚本及 EXE 同步到本机 GitHub 工作目录。发布包不含任何示例音色。个人录音和对应原文仅保存在本机，默认不会提交。
 
 | 保留在运行环境的内容 | 同步说明 |
 |---|---|

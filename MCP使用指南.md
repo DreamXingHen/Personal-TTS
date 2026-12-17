@@ -15,7 +15,7 @@
 
 - 通过 `tools/list` 发现工具，通过客户端提供的工具调用接口传入名称和 `arguments`；文中 JSON 是 **`tools/call` 的 params 对象**，不是完整的 JSON-RPC 消息。按客户端要求构造调用，不要将这些 JSON 当 shell 命令运行。规范参见 [MCP 官方客户端指南](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-client.html)。
 - 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，对方电脑播放文字用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”选项不控制 MCP 的 `speak`、`play`。
-- 选择音色前调用 `tts_voices`，使用返回的实际名称，不要假设示例名称存在。指定 `voice` 的合成会改变共享 TTS 服务当前默认音色；与界面或其他客户端共用时要考虑这个影响。
+- 发布版不含示例音色。合成前按[音色设置](voice/README.md)添加文件。选择音色前调用 `tts_voices`，使用返回的实际名称，不要假设示例名称存在。指定 `voice` 的合成会改变共享 TTS 服务当前默认音色；与界面或其他客户端共用时要考虑这个影响。
 - `lan_status` 只查看当前 MCP 进程启动的接收器和麦克风；无法反映控制面板或另一个 MCP 进程的状态。进程退出后，该进程的接收和麦克风发送会停止。控制面板和 MCP 的接收器同端口不能同时监听。
 - 「实时互连」、双端分轨、断线重连和三路音量由控制面板管理，MCP 麦克风发送保持单路。要给 LiveWatch 提供远端麦克风和播放声，请用两端面板开启分轨，详见[局域网配置](LAN.md)。通过 MCP 发送 TTS、WAV 或麦克风时，对端仍使用「接收」或 `lan_receive_start`。等候互连配对和 MCP 接收器需使用不同端口。
 - 工具成功返回 `isError: false`，`content` 中是 JSON 文本；失败返回 `isError: true`，文本以“调用失败：”开头，并非 JSON。未知工具等协议级错误在 JSON-RPC `error` 中。不要仅凭调用结束判断业务成功，尤其麦克风启动需要再查看状态。

@@ -15,3 +15,7 @@ app/qwen3_tts_gguf/inference/bin/
 /log/
 /app/log/
 /启动.bat.orig-lf
+
+# Keep local recordings and transcripts private
+/voice/*
+!/voice/README.md
