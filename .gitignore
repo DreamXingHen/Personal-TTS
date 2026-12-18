@@ -19,3 +19,8 @@ app/qwen3_tts_gguf/inference/bin/
 # Keep local recordings and transcripts private
 /voice/*
 !/voice/README.md
+
+# Local deployment files
+/.setup/
+/packages/
+/*-r*.zip

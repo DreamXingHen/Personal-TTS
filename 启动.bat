@@ -7,9 +7,14 @@ set HERE=%~dp0
 set PY=%HERE%python\python.exe
 set BIN=%HERE%app\qwen3_tts_gguf\inference\bin
 
+if not exist "%BIN%\ggml-base.dll" (
+    echo 请先在组件管理中安装合成引擎和模型，完成后再启动服务。
+    start "" "%HERE%Personal-TTS.exe" --setup
+    exit /b 1
+)
 if not exist "%PY%" (
     echo [错误] 找不到内置 Python: %PY%
-    echo 请确认整个「Personal-TTS」文件夹完整复制。
+    echo 请双击 Personal-TTS.exe 安装运行环境。
     pause
     exit /b 1
 )

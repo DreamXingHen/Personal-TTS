@@ -232,6 +232,7 @@ class Panel:
         self.title_label.pack(side='left')
         self.settings_button = self.button(header, '设置', self.show_settings)
         self.settings_button.pack(side='right')
+        self.button(header, '组件管理', self.open_components).pack(side='right', padx=6)
 
         body = tk.Frame(root, bg=BG)
         body.pack(fill='both', expand=True, padx=20, pady=(0, 16))
@@ -647,6 +648,12 @@ class Panel:
         self.lan.close()
         self.root.destroy()
 
+    def open_components(self):
+        try:
+            subprocess.Popen([str(ROOT / 'Personal-TTS.exe'), '--setup'], cwd=str(ROOT))
+        except OSError as exc:
+            messagebox.showerror('组件管理', str(exc), parent=self.root)
+
     def do_start(self):
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
         self.update_voice_options(self.offline_voices)
@@ -654,6 +661,11 @@ class Panel:
             self.status.config(text='请先在音色目录添加 WAV 和同名的 UTF-8 原文 TXT。局域网通讯可直接使用。')
             if messagebox.askyesno('添加音色', '尚无可用音色。请放入自己的 WAV 和同名 TXT 原文，再点「刷新音色」。现在打开音色目录吗？', parent=self.root):
                 self.open_dir(VOICE_DIR)
+            return
+        if not (APP_DIR / 'qwen3_tts_gguf/inference/bin/ggml-base.dll').is_file() or not any((ROOT / 'models').rglob('*.gguf')):
+            self.status.config(text='合成需安装引擎和模型，局域网通讯可独立使用。')
+            if messagebox.askyesno('组件管理', '尚未安装合成组件。现在打开组件管理吗？', parent=self.root):
+                self.open_components()
             return
         self.status.config(text='正在启动并加载模型…')
         self.async_call(start_service, lambda msg: self.status.config(text=msg))
