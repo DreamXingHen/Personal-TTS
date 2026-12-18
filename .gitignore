@@ -20,7 +20,8 @@ app/qwen3_tts_gguf/inference/bin/
 /voice/*
 !/voice/README.md
 
-# Local deployment files
+# Local environments, old downloads and archives
 /.setup/
 /packages/
-/*-r*.zip
+/*.zip
+/.venv/

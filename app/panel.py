@@ -14,6 +14,7 @@ import logging
 import urllib.error
 import urllib.request
 from pathlib import Path
+from requirements_status import issues, require_service, allowed_executables
 import tkinter as tk
 from tkinter import messagebox, ttk, filedialog
 
@@ -161,7 +162,7 @@ def start_service():
     env['PATH'] = str(BIN_DIR) + os.pathsep + env.get('PATH', '')
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOG_DIR / ('panel-model%s.log' % component_suffix('panel')), 'wb') as logf:
-        proc = subprocess.Popen([str(ROOT / 'python' / 'python.exe'), str(SERVER)], cwd=str(APP_DIR), env=env, stdin=subprocess.DEVNULL, stdout=logf, stderr=logf, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True)
+        proc = subprocess.Popen([str(require_service()), str(SERVER)], cwd=str(APP_DIR), env=env, stdin=subprocess.DEVNULL, stdout=logf, stderr=logf, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True)
     for _ in range(120):
         if proc.poll() is not None:
             raise RuntimeError('服务启动失败（退出码 %s）。端口可能被占用或被 Windows 保留，请查看日志。' % proc.returncode)
@@ -191,7 +192,7 @@ def stop_service():
         size = wintypes.DWORD(len(buf))
         if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             raise ctypes.WinError(ctypes.get_last_error())
-        if os.path.normcase(os.path.realpath(buf.value)) != os.path.normcase(os.path.realpath(ROOT / 'python' / 'python.exe')):
+        if os.path.normcase(os.path.realpath(buf.value)) not in {os.path.normcase(os.path.realpath(p)) for p in allowed_executables()}:
             raise RuntimeError('服务进程的程序路径不匹配，未停止任何进程。')
         if not kernel.TerminateProcess(handle, 0):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -232,7 +233,7 @@ class Panel:
         self.title_label.pack(side='left')
         self.settings_button = self.button(header, '设置', self.show_settings)
         self.settings_button.pack(side='right')
-        self.button(header, '组件管理', self.open_components).pack(side='right', padx=6)
+        self.button(header, '环境与模型', self.show_requirements).pack(side='right', padx=6)
 
         body = tk.Frame(root, bg=BG)
         body.pack(fill='both', expand=True, padx=20, pady=(0, 16))
@@ -618,8 +619,10 @@ class Panel:
             if not self.busy:
                 status = '服务已连接，模型准备中' if self.service_online else '语音服务已停止'
                 self.status.config(text=('启动或操作失败：' + self.last_error) if self.last_error else status)
-            model = ROOT / 'models' / 'model-base-small' / 'qwen3_tts_talker.q5_k.gguf'
-            self.details.config(text='地址：%s    模型：%s' % (BASE, '未就绪' if model.exists() else '未安装'))
+            missing = issues()
+            state = '；'.join('缺少合成环境' if ('依赖' in msg or '虚拟环境' in msg) else
+                             '缺少 Qwen3-TTS 模型' if '模型' in msg else '缺少合成引擎' for msg in missing)
+            self.details.config(text='地址：%s\n%s' % (BASE, state or '合成文件已找到'))
             return
         if not self.busy:
             self.last_error = None
@@ -648,11 +651,26 @@ class Panel:
         self.lan.close()
         self.root.destroy()
 
-    def open_components(self):
-        try:
-            subprocess.Popen([str(ROOT / 'Personal-TTS.exe'), '--setup'], cwd=str(ROOT))
-        except OSError as exc:
-            messagebox.showerror('组件管理', str(exc), parent=self.root)
+    def show_requirements(self):
+        import webbrowser
+        window = tk.Toplevel(self.root)
+        window.title('环境与模型')
+        window.transient(self.root)
+        window.configure(bg=BG)
+        label = tk.Label(window, bg=BG, fg=FG, justify='left', anchor='w', font=FONT, wraplength=515)
+        label.pack(fill='x', padx=22, pady=18)
+
+        def refresh():
+            missing = issues()
+            label.config(text='局域网收发和实时互连可独立使用。\n\n' +
+                         ('\n'.join(missing) if missing else '合成依赖和模型文件均已找到。') +
+                         '\n\n模型 ZIP 直接解压到 models 文件夹。\n合成环境使用 Python 3.13 x64，创建方法见 setup/README.md。')
+        row = tk.Frame(window, bg=BG)
+        row.pack(padx=16, pady=(0, 18))
+        for text, callback in [('重新检测', refresh), ('打开模型目录', lambda: self.open_dir(ROOT / 'models')),
+                               ('Python 官网', lambda: webbrowser.open('https://www.python.org/downloads/windows/'))]:
+            self.button(row, text, callback).pack(side='left', padx=5)
+        refresh()
 
     def do_start(self):
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
@@ -662,10 +680,10 @@ class Panel:
             if messagebox.askyesno('添加音色', '尚无可用音色。请放入自己的 WAV 和同名 TXT 原文，再点「刷新音色」。现在打开音色目录吗？', parent=self.root):
                 self.open_dir(VOICE_DIR)
             return
-        if not (APP_DIR / 'qwen3_tts_gguf/inference/bin/ggml-base.dll').is_file() or not any((ROOT / 'models').rglob('*.gguf')):
-            self.status.config(text='合成需安装引擎和模型，局域网通讯可独立使用。')
-            if messagebox.askyesno('组件管理', '尚未安装合成组件。现在打开组件管理吗？', parent=self.root):
-                self.open_components()
+        missing = issues()
+        if missing:
+            self.status.config(text='请查看「环境与模型」。局域网通讯可独立使用。')
+            self.show_requirements()
             return
         self.status.config(text='正在启动并加载模型…')
         self.async_call(start_service, lambda msg: self.status.config(text=msg))

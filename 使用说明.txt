@@ -1,8 +1,7 @@
 Personal-TTS · 简明使用说明
 
-解压到可写目录，双击 Personal-TTS.exe，按需勾选后点“一键安装并启动”。不含示例音色。
-局域网通讯只需基础环境。语音合成另需引擎和模型，可从右上角“组件管理”补装，完成后重启。
-下载困难时点“选离线包目录”，选择存放原名组件 ZIP 的文件夹。版本和文件名见 README.md。
+完整解压 Personal-TTS-Windows-x64.zip，双击 Personal-TTS.exe。局域网收发和实时互连可直接使用。
+右上角“环境与模型”显示缺失项。合成需要从 Python 官网安装 Python 3.13 x64，按 README 建立 .venv，再将 Qwen3-TTS 模型包解压到 models。软件不附示例音色。
 完整操作与排障见同目录 README.md；Agent / MCP 工具的详细参数见 MCP使用指南.md。
 
 一、控制面板

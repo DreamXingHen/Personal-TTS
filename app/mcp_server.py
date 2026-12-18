@@ -29,6 +29,7 @@ APP_DIR = Path(__file__).resolve().parent
 ROOT = APP_DIR.parent
 SERVER = APP_DIR / "server.py"
 BIN_DIR = APP_DIR / "qwen3_tts_gguf" / "inference" / "bin"
+from requirements_status import require_service
 from app_log import LOG_DIR, configure, component_suffix
 
 HOST = os.environ.get("XINGMENG_HOST", "127.0.0.1")
@@ -100,6 +101,7 @@ def _ensure_running_locked(wait_seconds=180):
     if not SERVER.exists():
         raise RuntimeError("找不到服务主程序: %s" % SERVER)
 
+    python = require_service()
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / ('mcp-model%s.log' % component_suffix('mcp'))
     log("服务未就绪，正在后台拉起 %s（端口 %d）" % (SERVER.name, PORT))
@@ -118,7 +120,7 @@ def _ensure_running_locked(wait_seconds=180):
         flags = 0x00000008 | 0x08000000
 
     with open(log_path, "wb") as logf:
-        process = subprocess.Popen([sys.executable, str(SERVER)], cwd=str(APP_DIR), env=env,
+        process = subprocess.Popen([str(python), str(SERVER)], cwd=str(APP_DIR), env=env,
                          stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
                          creationflags=flags, close_fds=True)
 

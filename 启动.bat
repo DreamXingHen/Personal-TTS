@@ -4,21 +4,14 @@ title Personal-TTS服务
 setlocal enabledelayedexpansion
 
 set HERE=%~dp0
-set PY=%HERE%python\python.exe
-set BIN=%HERE%app\qwen3_tts_gguf\inference\bin
-
-if not exist "%BIN%\ggml-base.dll" (
-    echo 请先在组件管理中安装合成引擎和模型，完成后再启动服务。
-    start "" "%HERE%Personal-TTS.exe" --setup
-    exit /b 1
-)
+set "PY=%HERE%python\python.exe"
+set "BIN=%HERE%app\qwen3_tts_gguf\inference\bin"
+if not exist "%PY%" set "PY=%HERE%.venv\Scripts\python.exe"
 if not exist "%PY%" (
-    echo [错误] 找不到内置 Python: %PY%
-    echo 请双击 Personal-TTS.exe 安装运行环境。
+    echo 缺少 Python 环境，详见 setup\README.md
     pause
     exit /b 1
 )
-
 set PATH=%BIN%;%PATH%
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
@@ -39,7 +32,7 @@ echo    关闭:  按 Ctrl+C 或直接关窗口
 echo ============================================
 echo.
 
-"%PY%" "%HERE%app\server.py"
+"%PY%" -B "%HERE%app\requirements_status.py" --start
 
 echo.
 echo [服务已停止]

@@ -1,29 +1,39 @@
 # Personal-TTS
 
-推荐从 [GitHub Releases](https://github.com/DreamXingHen/Personal-TTS/releases/latest) 的 Assets 下载 **Personal-TTS-Windows-x64-Lite.zip**。含新版启动器的 Code → Download ZIP 和 Source code 也能使用同样的部署流程。
+## 解压运行
 
-## 首次安装与补装
+在 [Releases](https://github.com/DreamXingHen/Personal-TTS/releases) 的 Assets 下载 **Personal-TTS-Windows-x64.zip**，完整解压到可写短路径，双击 **Personal-TTS.exe** 直接打开面板。适用 Windows 10/11 x64 和 .NET Framework 4.8。启动器不联网下载，不检查 Release 标签或 ZIP 名称。
 
-1. Windows 10/11 x64（.NET Framework 4.8）。将整个 ZIP 解压到自己可写的短路径，例如 `D:\Personal-TTS`。双击 `Personal-TTS.exe`，无需预装 Python。请保留同目录源码。
-2. 启动器在本机检查组件。首次默认全选，按需取消可选项，再点「一键安装并启动」。发送、接收和一对一实时互连只需基础环境。语音合成要同时安装引擎和模型，另请准备自己有权使用的 WAV 与同名 TXT。发布包不附音色。
-3. 以后直接启动，已跳过的组件不会反复提示。通过「控制面板右上角 → 组件管理」或双击 `管理组件.cmd` 补装。补装后重启应用，修复占用中的文件前先退出主程序及相关服务。
+发送、接收和一对一实时互连可直接使用。语音合成还需准备自己有权使用的 WAV 和同名原文 TXT，放入 voice 文件夹。软件不附示例音色。 通过「面板右上角 → 环境与模型」查看缺失项。
 
-| 功能 | 对应附件 | 下载 | 展开 |
-| --- | --- | ---: | ---: |
-| 基础环境，面板与局域网通讯 | `Personal-TTS-runtime-r1.zip` | 68.4 MiB | 189.6 MiB |
-| 合成引擎与依赖 | `Personal-TTS-engine-r1.zip` | 195.4 MiB | 498.8 MiB |
-| Qwen3-TTS 合成模型 | `Personal-TTS-models-r1.zip` | 1051.2 MiB | 1230.3 MiB |
+主包包含面板运行文件和原生工具，无需预装 Python。GitHub 的 Source code / Code → Download ZIP 仅提供开发源码，未包含便携运行文件。
 
-- **离线安装**。从 [固定版本 v2026.12.18-lite.1](https://github.com/DreamXingHen/Personal-TTS/releases/tag/v2026.12.18-lite.1) 下载所选的组件 ZIP，保留原文件名，无需解压。放在 EXE 旁或 `packages/` 目录，或点击「选离线包目录」。手动指定目录时只读取本地文件。两台电脑可复用同一份组件包。
-- **网络失败**。确认该版本已发布、附件可访问，检查磁盘空间。下载中断后再次安装可续传。下载缓存位于 `.setup/`，成功后自动清除相应下载文件。校验失败的离线 ZIP 请移走或重新下载。
-- **校验与修复**。日常启动检查文件是否存在和大小。安装前按 EXE 内嵌清单校验 ZIP 的 SHA-256，再验证写入文件。点「完整校验」可发现同大小损坏，再点安装修复。修复会替换清单内不匹配的文件，自定义模型请另外命名或先备份。不会清除个人设置、日志和录音。
-- **维护**。开发与发布流程、离线命令见 [组件说明](setup/README.md)。
+### 按需添加模型
 
-本地语音合成和局域网音频收发工具。提供控制面板、HTTP 服务和 stdio MCP 服务，Python 和合成模型按需安装。
+把相应 ZIP 的内容直接解压到软件目录下的 models 文件夹，可从面板打开该目录。请避免多套一层同名文件夹。压缩包可改名，解压后的目录和文件名须保留。
+
+| 功能 | 模型包 | 解压后的路径 |
+| --- | --- | --- |
+| 语音合成 | Qwen3-TTS-0.6B-Base-GGUF.zip | models/model-base-small/ |
+
+保留 embeddings 子目录和 tokenizer.json。
+
+### 本地语音合成的 Python 环境
+
+从 [Python 官网](https://www.python.org/downloads/windows/) 安装 Python 3.13 x64 完整版，勾选 pip 和 py 启动器。在 EXE 所在目录打开 PowerShell，手动创建[虚拟环境](https://docs.python.org/zh-cn/3.13/library/venv.html)，再用 pip 从 PyPI 安装依赖。
+
+~~~powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-tts.txt
+~~~
+
+完成后重启软件并在「环境与模型」重新检测。已有兼容的完整运行环境可以继续使用，无需重复安装。虚拟环境不随软件迁移，更换电脑或移动目录后请重新创建。文件检测只确认是否存在，实际可用性以加载结果为准。
+
+本地语音合成和局域网音频收发工具。提供控制面板、HTTP 服务和 stdio MCP 服务，合成依赖和模型按需添加。
 
 ## 快速开始
 
-1. 保留完整目录结构，双击 `Personal-TTS.exe`，也可以使用 `打开控制面板.bat`。首次按上文安装所需组件。
+1. 保留完整目录结构，双击 `Personal-TTS.exe`，也可以使用 `打开控制面板.bat`。
 2. 仅使用局域网通讯可跳过这一步。语音合成前请先按 [音色设置](voice/README.md) 放入自己有权使用的 WAV 和同名 TXT。在「语音合成」页点击「启动服务」，等待就绪后输入文字、选择播放目的地，再点击「播放」。服务启动后，同一按钮显示「停止服务」。
 3. 在「局域网通讯」页选择「接收」「发送」或「实时互连」，再点击「启动」或「暂停」。IP、端口、配对码和设备在「设置 → 通讯设置」中。
 4. 要把控制面板合成的语音发到另一台电脑，请选择“局域网播放”，并在通讯设置中填写对方信息。接收端须先开启接收。
@@ -76,7 +86,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup\Build.ps1
 
 | 保留在运行环境的内容 | 同步说明 |
 |---|---|
-| `python/`、`app/qwen3_tts_gguf/inference/bin/` | 便携 Python 和编译好的推理依赖，根据平台另行提供。 |
+| `python/`、`app/qwen3_tts_gguf/inference/bin/` | 主包内含面板运行文件和本地推理所需的原生工具。 |
 | `models/` | 本地 Qwen3-TTS 模型权重，运行合成功能时放入 `models/model-base-small/`。 |
 | `out/`、`log/`、`app/log/` | 本机合成输出、通讯设置和日志，可能含 IP、目录路径和个人语音。 |
 | `启动.bat.orig-lf`、临时文件及缓存 | 本机备份或生成文件，启动使用当前版本的 `启动.bat`。 |
@@ -172,7 +182,7 @@ MCP 服务器通过 **stdio** 运行，标准输出只用于 JSON-RPC。以软�
 ```powershell
 $env:PYTHONPATH = "$PWD\app"
 $env:PYTHONUTF8 = '1'
-.\python\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 双电脑实际对讲、网络延迟和防火墙行为需要在目标环境验证。`使用说明.txt` 提供简明入门，详细说明以本 README 和 MCP 使用指南为准。

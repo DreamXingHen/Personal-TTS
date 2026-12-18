@@ -29,7 +29,7 @@ class Improvements(unittest.TestCase):
 
     def test_start_failure_is_reported_without_long_wait(self):
         child = Mock(); child.poll.return_value = 7; child.returncode = 7
-        with tempfile.TemporaryDirectory() as d, patch.object(m, 'LOG_DIR', Path(d)), patch.object(m, 'SERVER', Path(d)), patch.object(m, 'health', return_value=None), patch.object(m.subprocess, 'Popen', return_value=child):
+        with tempfile.TemporaryDirectory() as d, patch.object(m, 'LOG_DIR', Path(d)), patch.object(m, 'SERVER', Path(d)), patch.object(m, 'require_service', return_value='python.exe'), patch.object(m, 'health', return_value=None), patch.object(m.subprocess, 'Popen', return_value=child):
             with self.assertRaisesRegex(RuntimeError, '7'):
                 m.ensure_running(wait_seconds=5)
 
