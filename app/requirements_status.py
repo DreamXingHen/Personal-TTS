@@ -19,11 +19,31 @@ def present(path):
         return False
 
 
+def venv_base(folder):
+    try:
+        lines = (folder / 'pyvenv.cfg').read_text(encoding='utf-8-sig').splitlines()
+        for line in lines:
+            key, _, value = line.partition('=')
+            if key.strip() == 'home' and Path(value.strip()).is_absolute():
+                return Path(value.strip()) / 'python.exe'
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return None
+
+
+def usable_base(folder):
+    base = venv_base(folder)
+    return base is not None and present(base)
+
+
 def service_environment(root=ROOT):
     problems = []
     for folder in (root / '.venv', root / 'python'):
         python = folder / ('Scripts/python.exe' if folder.name == '.venv' else 'python.exe')
         if not present(python):
+            continue
+        if folder.name == '.venv' and not usable_base(folder):
+            problems.append('.venv 的基础 Python 不可用，请在「环境与模型」重建')
             continue
         site = folder / 'Lib/site-packages'
         missing = [name for name in MODULES if not (present(site / name / '__init__.py') or present(site / (name+'.py')))]
@@ -31,7 +51,7 @@ def service_environment(root=ROOT):
             return python, ''
         if folder.name == '.venv':
             problems.append('虚拟环境缺少依赖：' + '、'.join(missing))
-    return None, '；'.join(problems) or '缺少合成用 Python 虚拟环境（.venv）'
+    return None, '；'.join(problems) or '缺少合成用 Python 虚拟环境（.venv），可在「环境与模型」自动创建'
 
 
 def issues(root=ROOT):
@@ -61,12 +81,9 @@ def allowed_executables(root=ROOT):
     yield root / 'python/python.exe'
     yield root / '.venv/Scripts/python.exe'
     # Windows venv launchers can delegate to the base CPython executable.
-    cfg = root / '.venv/pyvenv.cfg'
-    if cfg.is_file():
-        for line in cfg.read_text(encoding='utf-8').splitlines():
-            key, _, value = line.partition('=')
-            if key.strip() == 'home' and Path(value.strip()).is_absolute():
-                yield Path(value.strip()) / 'python.exe'
+    base = venv_base(root / '.venv')
+    if base is not None:
+        yield base
 
 
 if __name__ == '__main__':

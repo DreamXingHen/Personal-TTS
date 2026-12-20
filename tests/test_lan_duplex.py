@@ -114,6 +114,24 @@ class DuplexTests(unittest.TestCase):
             self.assertEqual(data[FRAME_BYTES:], SILENCE)
             self.stop_session(guest)
 
+    def test_split_taps_remote_microphone_and_keeps_local_mix(self):
+        from contextlib import nullcontext
+        from audio_tracks import Mixer
+        left, right = Mixer(), Mixer()
+        left_tap, right_tap = [], []
+        left.remote_microphone_listener = left_tap.append
+        right.remote_microphone_listener = right_tap.append
+        with patch('lan_audio.publisher', side_effect=lambda: nullcontext(lambda _: None)):
+            host = self.session(1, listen=True, split=True, mixer=left)
+            guest = self.session(2, port=host.port, split=True, mixer=right)
+            self.expect_frame(1, self.sent[2])
+            self.expect_frame(2, self.sent[1])
+            self.assertTrue(left_tap)
+            self.assertTrue(right_tap)
+            self.assertEqual(left_tap[0], self.sent[2])
+            self.assertEqual(right_tap[0], self.sent[1])
+            self.stop_session(guest)
+
     def test_split_gains_do_not_wrap(self):
         from audio_tracks import Mixer
         mixer = Mixer()

@@ -4,7 +4,7 @@
 
 在 [Releases](https://github.com/DreamXingHen/Personal-TTS/releases) 的 Assets 下载 **Personal-TTS-Windows-x64.zip**，完整解压到可写短路径，双击 **Personal-TTS.exe** 直接打开面板。适用 Windows 10/11 x64 和 .NET Framework 4.8。启动器不联网下载，不检查 Release 标签或 ZIP 名称。
 
-发送、接收和一对一实时互连可直接使用。语音合成还需准备自己有权使用的 WAV 和同名原文 TXT，放入 voice 文件夹。软件不附示例音色。 通过「面板右上角 → 环境与模型」查看缺失项。
+发送、接收和一对一实时互连可直接使用。本机和远端语音输入需要按需添加中英文转录模型。语音合成还需准备自己有权使用的 WAV 和同名原文 TXT，放入 voice 文件夹。软件不附示例音色。通过「面板右上角 → 环境与模型」查看缺失项。
 
 主包包含面板运行文件和原生工具，无需预装 Python。GitHub 的 Source code / Code → Download ZIP 仅提供开发源码，未包含便携运行文件。
 
@@ -15,28 +15,40 @@
 | 功能 | 模型包 | 解压后的路径 |
 | --- | --- | --- |
 | 语音合成 | Qwen3-TTS-0.6B-Base-GGUF.zip | models/model-base-small/ |
+| 中英文语音输入 | X-ASR-ZH-EN-INT8.zip | models/X-ASR-ZH-EN-INT8/ |
 
-保留 embeddings 子目录和 tokenizer.json。
+语音合成保留 embeddings 子目录和 tokenizer.json。语音输入来自 [X-ASR](https://github.com/Gilgamesh-J/X-ASR)，是 Apache-2.0 许可的中英双语 INT8 模型，约 175 MB，支持中文、英文、英文大小写和常用标点。模型使用 `requirements-tts.txt` 中已有的 ONNX Runtime、NumPy 和 SciPy 推理。
 
-### 本地语音合成的 Python 环境
+### 本地语音合成与语音输入的 Python 环境
 
-从 [Python 官网](https://www.python.org/downloads/windows/) 安装 Python 3.13 x64 完整版，勾选 pip 和 py 启动器。在 EXE 所在目录打开 PowerShell，手动创建[虚拟环境](https://docs.python.org/zh-cn/3.13/library/venv.html)，再用 pip 从 PyPI 安装依赖。
+LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相复制。仅把麦克风或播放声传给 LiveWatch 时，两端 Personal-TTS 都无需环境和模型。在 LiveWatch 的「环境与模型」点击「自动创建 .venv」，另外放入 LiveWatch 的唤醒和转录模型。
+
+仅在使用 Personal-TTS 的快捷键转录或语音合成时执行以下步骤。
+
+打开面板右上角的「环境与模型」，点击「自动创建 .venv」。程序会优先复用本机已安装的官方 Python 3.13 x64。未找到时，从 [Python 官网](https://www.python.org/downloads/windows/) 下载 Python 3.13.17 x64 官方安装包并校验 SHA-256，安装到软件目录下的 `runtime/python313`，不修改系统 `PATH`。随后自动创建 `.venv` 并安装 `requirements-tts.txt` 中的依赖。窗口会显示下载、安装、停止和日志，失败后可以直接重试。
+
+首次准备环境需要联网，虚拟环境和依赖约占 300–400 MB。语音合成与语音输入共用这个 `.venv`。局域网收发、实时互连、混音、分轨、全局快捷键、录音和文字上屏使用内置面板运行环境，与 `.venv` 独立。
+
+也可以在 EXE 所在目录手动创建[虚拟环境](https://docs.python.org/zh-cn/3.13/library/venv.html)作为备用方式：
 
 ~~~powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-tts.txt
 ~~~
 
-完成后重启软件并在「环境与模型」重新检测。已有兼容的完整运行环境可以继续使用，无需重复安装。虚拟环境不随软件迁移，更换电脑或移动目录后请重新创建。文件检测只确认是否存在，实际可用性以加载结果为准。
+环境就绪后，把解压好的模型文件夹放入 `models` 即可。面板开着也可以添加模型，下一次按语音输入快捷键会自动复查缺失项。已有兼容的完整运行环境可以继续使用，无需重复安装。
+
+移动目录或更换电脑后，请重新创建虚拟环境。遇到依赖无法加载时，点击「校验并修复 .venv」。重建前会把旧环境保留在 `.setup/venv-backup-*`，安装日志见 `log/environment.log`。停止时若 Windows 正在安装 Python，会先等待该步骤完成。
 
 本地语音合成和局域网音频收发工具。提供控制面板、HTTP 服务和 stdio MCP 服务，合成依赖和模型按需添加。
 
 ## 快速开始
 
 1. 保留完整目录结构，双击 `Personal-TTS.exe`，也可以使用 `打开控制面板.bat`。
-2. 仅使用局域网通讯可跳过这一步。语音合成前请先按 [音色设置](voice/README.md) 放入自己有权使用的 WAV 和同名 TXT。在「语音合成」页点击「启动服务」，等待就绪后输入文字、选择播放目的地，再点击「播放」。服务启动后，同一按钮显示「停止服务」。
+2. 仅使用局域网通讯可跳过这一步。语音合成和语音输入前，先在「环境与模型」点击「自动创建 .venv」。语音合成还需按 [音色设置](voice/README.md) 放入自己有权使用的 WAV 和同名 TXT。在「语音合成」页点击「启动服务」，等待就绪后输入文字、选择播放目的地，再点击「播放」。服务启动后，同一按钮显示「停止服务」。
 3. 在「局域网通讯」页选择「接收」「发送」或「实时互连」，再点击「启动」或「暂停」。IP、端口、配对码和设备在「设置 → 通讯设置」中。
-4. 要把控制面板合成的语音发到另一台电脑，请选择“局域网播放”，并在通讯设置中填写对方信息。接收端须先开启接收。
+4. 要在任意文本框中口述文字，在「语音输入」页设置快捷键和录音来源，然后点击文本框并按全局快捷键。再次按下结束并自动上屏。
+5. 要把控制面板合成的语音发到另一台电脑，请选择“局域网播放”，并在通讯设置中填写对方信息。接收端须先开启接收。
 
 点击主界面右上角的「设置」进入设置页。语音设置里可以选音色、切换流式或整句合成并保存 WAV。点击左上角的「返回」，可回到原先的页面。
 
@@ -44,7 +56,21 @@ py -3.13 -m venv .venv
 
 [局域网配置与排查](LAN.md) · [MCP 使用指南](MCP使用指南.md)
 
+## 语音输入
+
+「语音输入」把说话内容在本地转成中英文文字，并直接输入开始时的文本框。无需虚拟声卡、内核驱动或管理员权限，也不依赖语音合成模型。
+
+1. 将 `X-ASR-ZH-EN-INT8.zip` 解压到 `models`，使 `models/X-ASR-ZH-EN-INT8/` 中包含编码器、解码器、连接器和 `tokens.txt`。
+2. 打开「语音输入」。默认快捷键是 `Ctrl+Alt+Space`，可直接填写并保存，也可点「录制按键」重新录入。普通按键必须搭配 Ctrl、Alt、Shift 或 Win，F12 为 Windows 保留键。
+3. 选择「本机麦克风」或「远端麦克风」，点击要输入文字的文本框，再按全局快捷键。悬浮窗显示录音电平和计时，再次按下快捷键结束，转录文字会输入开始时的目标窗口。
+4. 「本机麦克风」使用「设置 → 通讯设置」里选择的麦克风。「远端麦克风」从正在运行的「实时互连」或「接收」读取远端麦克风分轨，需要先启动通讯并在两端勾选「双端分轨」。远端发送端还需勾选「发送麦克风」。
+5. 开始后如果目标窗口失去焦点，文字会复制到剪贴板。管理员窗口、游戏或安全控件阻止 Windows 模拟输入时，文字也会复制到剪贴板，可手动粘贴。
+
+模型首次使用时加载，随后保持常驻；也可以在页面点「预加载模型」提前加载。当前实现采用单线程 CPU INT8 推理，60 秒录音会在达到上限时自动结束。全局快捷键通过 Windows `RegisterHotKey` 注册，文字通过 `SendInput` 的 Unicode 模式输入。
+
 ## 单向发送
+
+通讯中的 WAV 播放支持 8、16、24、32 位整数 PCM、32/64 位浮点、IMA ADPCM、Microsoft ADPCM、A-law 和 μ-law 等编码。接收端完整解压新版主包即可播放，无需模型或 `.venv`。单个文件最大 32 MiB，时长不超过 10 分钟。扩展格式解码为浮点数据后最大 512 MiB。语音合成默认输出 16 位 PCM。
 
 接收端选「接收」并启动。发送端在「通讯设置」填写接收端 IP、端口和相同的配对码，回到「局域网通讯」选「发送」。勾选「发送麦克风」可发送麦克风声音。在「发送播放声音」选择「指定软件」或「所有软件播放」可发送电脑声音。两路可以单独发送，也可以同时发送。选好音源再点「启动」。
 
@@ -52,7 +78,7 @@ py -3.13 -m venv .venv
 
 ## LiveWatch 联动与通讯音量
 
-两端更新后，可以在「局域网通讯」同时开启「双端分轨」。单向「发送 → 接收」和双向「实时互连」均可使用。游戏机上勾选发送麦克风，按需再选游戏或所有软件播放。接收端照常混合播放，LiveWatch 的「语音 → 语音来源」可单独选「Personal-TTS · 远端麦克风」或「远端播放声」。如果两端版本不同，请关闭分轨以保留旧版混音协议。单独开启接收端分轨无法拆分旧版混音。
+两端更新后，可以在「局域网通讯」同时开启「双端分轨」。单向「发送 → 接收」和双向「实时互连」均可使用。游戏机上勾选发送麦克风，按需再选游戏或所有软件播放。接收端默认混合监听，LiveWatch 的「语音 → 语音来源」可单独选「Personal-TTS · 远端麦克风」或「远端播放声」。如果两端版本不同，请关闭分轨以保留旧版混音协议。单独开启接收端分轨无法拆分旧版混音。
 
 在「通讯音量」调节发送麦克风、发送播放声和本地播放音量。降到 0 可静音，超过 100% 会放大声音并可能削波。「恢复 100%」同时重置三路音量。调低本地播放不会改变交给 LiveWatch 的分轨内容。分轨时，收到的两路声音会在本机当前 Windows 会话的命名共享内存中短暂缓存，其他本地程序也有可能读取。接收时只允许一路分轨发布，关闭通讯后停止发布。
 
@@ -66,7 +92,7 @@ py -3.13 -m venv .venv
 
 要同时发送麦克风和游戏声音，勾选「发送麦克风」，并将「发送播放声音」设为「所有软件播放」或「指定软件」。两台电脑分别设定各自的发送音源。正常退出后会记住音源选择。
 
-「通讯设置」里的「停止播放」只停止本机播放对方的声音，互连和本机发送继续。再次点击「恢复播放」即可继续收听。如果有多个同名软件实例，「刷新软件」后可通过进程号和窗口标题选中其中一个。该实例重启后需重新选择。
+「通讯设置」里的「停止播放」只停止本机播放对方的声音，不影响互连发送和远端语音输入继续读取分轨。再次点击「恢复播放」即可继续收听。如果有多个同名软件实例，「刷新软件」后可通过进程号和窗口标题选中其中一个。该实例重启后需重新选择。
 
 「所有软件播放」会排除这台 PersonalTTS 自己播放的声音，避免把收到的声音通过系统取音回传。两端使用耳机可减少麦克风收进扬声器声音。软件取音需要支持 WASAPI 进程回环的 Windows（内部版本 20348 起）。配对码用于双端验证，音频在可信局域网内传输，内容未加密。 [Microsoft 进程回环文档](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
 
@@ -87,7 +113,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup\Build.ps1
 | 保留在运行环境的内容 | 同步说明 |
 |---|---|
 | `python/`、`app/qwen3_tts_gguf/inference/bin/` | 主包内含面板运行文件和本地推理所需的原生工具。 |
-| `models/` | 本地 Qwen3-TTS 模型权重，运行合成功能时放入 `models/model-base-small/`。 |
+| `models/` | 按需添加的本地模型：语音合成放入 `models/model-base-small/`，语音输入放入 `models/X-ASR-ZH-EN-INT8/`。 |
 | `out/`、`log/`、`app/log/` | 本机合成输出、通讯设置和日志，可能含 IP、目录路径和个人语音。 |
 | `启动.bat.orig-lf`、临时文件及缓存 | 本机备份或生成文件，启动使用当前版本的 `启动.bat`。 |
 
@@ -96,11 +122,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup\Build.ps1
 | 路径 | 用途 |
 | --- | --- |
 | `python/` | 便携 Python 运行环境 |
-| `app/panel.py` | 控制面板，含语音和通讯标签页 |
+| `app/panel.py`、`app/dictation_panel.py` | 控制面板，含语音合成、局域网通讯、语音输入和通讯音量标签页 |
+| `app/dictation.py`、`app/dictation_worker.py`、`app/windows_input.py` | 本机/远端中英文听写、ONNX 推理、后台识别进程、全局快捷键和 Windows 文字输入 |
+| `app/environment_setup.py`、`app/environment_panel.py` | 自动下载官方 Python、创建 `.venv`、安装依赖和进度日志界面 |
 | `app/server.py` | TTS HTTP 服务 |
 | `app/mcp_server.py` | stdio MCP 服务器 |
 | `app/lan_audio.py`、`app/lan_duplex.py`、`app/audio_tracks.py`、`app/process-audio.exe`、`app/lan_vendor/` | 局域网通讯与音频采集、播放依赖 |
-| `models/` | TTS 模型；删除后局域网通讯仍可独立工作 |
+| `models/` | TTS 与听写模型；删除后局域网通讯仍可独立工作 |
 | `voice/` | 参考音频及对应文本 |
 | `out/`、`log/` | 输出和本次运行日志；复制给其他人前请检查内容 |
 

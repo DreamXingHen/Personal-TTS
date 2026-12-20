@@ -17,6 +17,16 @@ class Mixer:
     def __init__(self):
         self.gains = [100, 100, 100]
         self.peaks = [(0, 0)] * 3
+        self.remote_microphone_listener = None
+
+    def deliver_remote_microphone(self, data):
+        listener = self.remote_microphone_listener
+        if listener is None:
+            return
+        try:
+            listener(bytes(data))
+        except Exception:
+            pass
 
     def adjust(self, data, channel):
         import numpy as np

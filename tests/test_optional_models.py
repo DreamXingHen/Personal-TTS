@@ -31,4 +31,7 @@ class OptionalModels(unittest.TestCase):
             site.mkdir(parents=True)
             for name in MODULES:
                 (site / (name + '.py')).write_bytes(b'x')
+            self.assertIsNone(service_environment(root)[0])
+            (root / 'python.exe').write_bytes(b'x')
+            (env / 'pyvenv.cfg').write_text('home = %s\n' % root, encoding='utf-8')
             self.assertEqual(service_environment(root)[0], exe)

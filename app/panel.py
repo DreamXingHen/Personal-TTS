@@ -209,6 +209,7 @@ class Panel:
         self.awaiting_health = True
         self.health_check_id = 0
         self.last_error = None
+        self.requirements_window = None
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
         global PORT, BASE
         self.port_fallback = False
@@ -243,8 +244,10 @@ class Panel:
         self.main_tabs = ttk.Notebook(body)
         tts = ttk.Frame(self.main_tabs, padding=18)
         lan = ttk.Frame(self.main_tabs, padding=18)
+        dictation = ttk.Frame(self.main_tabs, padding=18)
         self.main_tabs.add(tts, text='语音合成')
         self.main_tabs.add(lan, text='局域网通讯')
+        self.main_tabs.add(dictation, text='语音输入')
 
         self.settings = ttk.Notebook(body)
         voice_settings = ttk.Frame(self.settings, padding=18)
@@ -311,7 +314,7 @@ class Panel:
         row.pack(fill='x', pady=(8, 0))
         self.split = tk.BooleanVar(value=saved.get('split') is True)
         self.retry = tk.BooleanVar(value=saved.get('retry') is True)
-        self.split_check = ttk.Checkbutton(row, text='双端分轨 · LiveWatch', variable=self.split, command=self.update_duplex_options)
+        self.split_check = ttk.Checkbutton(row, text='双端分轨 · 语音与播放声', variable=self.split, command=self.update_duplex_options)
         self.split_check.pack(side='left')
         self.retry_check = ttk.Checkbutton(row, text='互连断线重连', variable=self.retry)
         self.retry_check.pack(side='right')
@@ -349,6 +352,8 @@ class Panel:
                   wraplength=520, justify='left').pack(anchor='w')
         self.build_duplex_options(lan)
 
+        from dictation_panel import DictationPanel
+        self.dictation = DictationPanel(self, dictation, OUT_DIR / 'dictation_settings.json')
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.update_service_controls()
         self.show_main()
@@ -438,10 +443,10 @@ class Panel:
             '在通讯设置填配对码。等待方可填写对方 IP 限定配对。' if self.duplex_role.current() == 0 else
             '在通讯设置填写等待方的 IP 和相同的配对码。'
         ))
-        hints = ('接收对方声音。分轨需发送端同时开启，在本机 LiveWatch 选择远端麦克风或播放声。',
-                 '发送到对方的接收端。分轨需两端开启，供对方 LiveWatch 单独选轨。',
-                 '一对一双向传输。两端分轨设置须一致，连接后可在 LiveWatch 单独选轨。')
-        plain = ('等待对方发送音频。要接入 LiveWatch 的远端音源，请两端开启分轨。',
+        hints = ('接收对方声音。双方开启分轨后，LiveWatch 和「语音输入」可选择远端麦克风。',
+                 '发送到对方的接收端。分轨需两端开启，供对方 LiveWatch 和语音输入使用。',
+                 '一对一双向传输。两端分轨设置须一致，连接后 LiveWatch 和语音输入可选远端音轨。')
+        plain = ('等待对方发送音频。要使用远端语音输入或接入 LiveWatch，请两端开启分轨。',
                  '按下方选择发送一路或混音。对方使用「接收」模式。',
                  '一对一双向传输。当前为混音，请确认对方也已关闭分轨。')
         self.route_hint.configure(text=(hints if self.split.get() else plain)[mode])
@@ -642,7 +647,18 @@ class Panel:
         os.startfile(str(path))
 
     def close(self):
-        self.lan.duplex_audio = {'mode': self.communication_mode.current(), 'role': self.duplex_role.current(),
+        window = self.requirements_window
+        if window is not None and window.busy:
+            if not window.cancel_event.is_set():
+                if not messagebox.askyesno('环境准备', '正在准备运行环境，停止后退出面板吗？', parent=self.root):
+                    return
+                window.cancel()
+            self.root.after(150, self.close)
+            return
+        self.dictation.close()
+        if self.requirements_window is not None:
+            self.requirements_window.close_now()
+        self.lan.duplex_audio = {**self.lan.duplex_audio, 'mode': self.communication_mode.current(), 'role': self.duplex_role.current(),
                                  'split': self.split.get(), 'retry': self.retry.get(),
                                  **{'gain' + str(i): n for i, n in enumerate(self.lan.mixer.gains)},
                                  'microphone': self.duplex_mic.get(),
@@ -652,25 +668,13 @@ class Panel:
         self.root.destroy()
 
     def show_requirements(self):
-        import webbrowser
-        window = tk.Toplevel(self.root)
-        window.title('环境与模型')
-        window.transient(self.root)
-        window.configure(bg=BG)
-        label = tk.Label(window, bg=BG, fg=FG, justify='left', anchor='w', font=FONT, wraplength=515)
-        label.pack(fill='x', padx=22, pady=18)
-
-        def refresh():
-            missing = issues()
-            label.config(text='局域网收发和实时互连可独立使用。\n\n' +
-                         ('\n'.join(missing) if missing else '合成依赖和模型文件均已找到。') +
-                         '\n\n模型 ZIP 直接解压到 models 文件夹。\n合成环境使用 Python 3.13 x64，创建方法见 setup/README.md。')
-        row = tk.Frame(window, bg=BG)
-        row.pack(padx=16, pady=(0, 18))
-        for text, callback in [('重新检测', refresh), ('打开模型目录', lambda: self.open_dir(ROOT / 'models')),
-                               ('Python 官网', lambda: webbrowser.open('https://www.python.org/downloads/windows/'))]:
-            self.button(row, text, callback).pack(side='left', padx=5)
-        refresh()
+        from environment_panel import EnvironmentWindow
+        if self.requirements_window is not None and self.requirements_window.window.winfo_exists():
+            self.requirements_window.window.deiconify()
+            self.requirements_window.window.lift()
+            self.requirements_window.refresh()
+            return
+        self.requirements_window = EnvironmentWindow(self)
 
     def do_start(self):
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)

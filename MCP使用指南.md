@@ -1,8 +1,12 @@
 # MCP 使用指南
 
-> 主程序包可直接使用局域网工具。本地合成需准备 Python 虚拟环境、合成依赖、模型和授权音色。MCP 不会自行下载安装，详见 [解压运行](README.md#解压运行)。
+> 主程序包可直接使用局域网工具。本地合成和语音输入可在控制面板「环境与模型」点击「自动创建 .venv」，模型按需放入 `models`。MCP 不会自行下载安装，详见 [解压运行](README.md#解压运行)。
 
 本文同时供人和 Agent 使用，描述此软件自带的 `xingmeng-tts` MCP 服务器。首次安装和界面操作见 [README.md](README.md)。以当前服务器返回的 `tools/list` 为工具定义的准确信息；不同 MCP 客户端的界面和工具名前缀可能不同。
+
+LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相复制。仅把麦克风或播放声传给 LiveWatch 时，两端 Personal-TTS 都无需环境和模型。在 LiveWatch 的「环境与模型」点击「自动创建 .venv」，另外放入 LiveWatch 的唤醒和转录模型。
+
+局域网 WAV 播放支持 8/16/24/32 位整数 PCM、32/64 位浮点、IMA ADPCM、Microsoft ADPCM、A-law 和 μ-law 等编码。接收端完整解压新版主包即可使用，无需模型或 .venv。文件最大 32 MiB，时长不超过 10 分钟，扩展格式解码后最大 512 MiB。
 
 ## 开始之前
 

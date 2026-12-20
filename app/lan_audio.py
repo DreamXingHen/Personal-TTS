@@ -169,10 +169,8 @@ class Receiver:
             self.slot.release()
 
     def play_wav(self, data):
-        import soundfile as sf
         import sounddevice as sd
-        audio, rate = sf.read(io.BytesIO(data), dtype='float32', always_2d=True)
-        if len(audio) > rate * 600: raise ValueError('音频超过 10 分钟')
+        audio, rate = decode_wav(data)
         with self.lock: generation = self.playback_generation
         with sd.OutputStream(samplerate=rate, channels=audio.shape[1], dtype='float32', device=self.output_device) as stream:
             block = max(1, rate // 10)
@@ -207,6 +205,85 @@ def open_live_output(device):
     import sounddevice as sd
     return sd.RawOutputStream(samplerate=RATE, channels=1, dtype='int16', device=device, blocksize=BLOCK)
 
+
+def _decode_extended_wav(data):
+    """Use the panel's bundled libsndfile only for WAVs outside wave's PCM support."""
+    riff = data[:4] in (b'RIFF', b'RIFX', b'RF64') and data[8:12] == b'WAVE'
+    wave64 = data[:4] == b'riff' and data[24:28] == b'wave'
+    if not (riff or wave64):
+        raise ValueError('无法识别 PCM WAV 或扩展 WAV 文件')
+    if riff:
+        size = int.from_bytes(data[4:8], 'big' if data[:4] == b'RIFX' else 'little')
+        if size != 0xffffffff and size + 8 > len(data):
+            raise ValueError('WAV 数据不完整')
+    try:
+        import soundfile as sf
+    except (ImportError, OSError) as exc:
+        raise RuntimeError('缺少内置 WAV 解码组件，请完整解压新版主程序包') from exc
+    try:
+        with sf.SoundFile(io.BytesIO(data), mode='r') as source:
+            if source.format not in ('WAV', 'WAVEX', 'RF64', 'W64'):
+                raise ValueError('仅支持 WAV 文件')
+            rate, channels, frames = source.samplerate, source.channels, source.frames
+            if rate < 1 or channels < 1 or frames < 1:
+                raise ValueError('WAV 参数无效或没有音频数据')
+            if frames > rate * 600:
+                raise ValueError('音频超过 10 分钟')
+            # Check the decoded float32 size before allocating from an untrusted header.
+            if frames * channels * 4 > 16 * MAX_AUDIO:
+                raise ValueError('WAV 解码后超过 512 MiB')
+            audio = source.read(frames=frames, dtype='float32', always_2d=True)
+    except sf.SoundFileError as exc:
+        raise ValueError('WAV 文件损坏或编码不受支持') from exc
+    if len(audio) != frames:
+        raise ValueError('WAV 数据不完整')
+    return audio, rate
+
+
+def decode_wav(data):
+    """Return float32 frames by channel, preserving the original sample rate."""
+    if len(data) > MAX_AUDIO:
+        raise ValueError('WAV 文件超过 32 MiB')
+    try:
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            # Python 3.15+ can open IEEE float WAVs as well as integer PCM.
+            if hasattr(wav, 'getformat') and wav.getformat() != wave.WAVE_FORMAT_PCM:
+                return _decode_extended_wav(data)
+            channels = wav.getnchannels()
+            width = wav.getsampwidth()
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+            if channels < 1 or rate < 1:
+                raise ValueError('WAV 参数无效')
+            if frames > rate * 600:
+                raise ValueError('音频超过 10 分钟')
+            raw = wav.readframes(frames)
+    except (wave.Error, EOFError):
+        return _decode_extended_wav(data)
+    if len(raw) != frames * channels * width:
+        raise ValueError('WAV 数据不完整')
+    import numpy as np
+    if width == 1:
+        samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif width == 2:
+        samples = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768.0
+    elif width == 3:
+        if len(raw) % 3:
+            raise ValueError('24 位 WAV 数据不完整')
+        octets = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        values = octets[:, 0] | (octets[:, 1] << 8) | (octets[:, 2] << 16)
+        values = np.where(values & 0x800000, values - 0x1000000, values)
+        samples = values.astype(np.float32) / 8388608.0
+    elif width == 4:
+        samples = np.frombuffer(raw, dtype='<i4').astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError('仅支持 8/16/24/32 位 PCM WAV')
+    usable = len(samples) - len(samples) % channels
+    if usable <= 0:
+        raise ValueError('WAV 没有音频数据')
+    return samples[:usable].reshape(-1, channels), rate
+
+
 def play_live_frames(sock, stream, stop, muted=None, *, split=False, mixer=None, acknowledge=False):
     from lan_duplex import mix_audio
     with publisher() if split else nullcontext() as publish:
@@ -220,6 +297,8 @@ def play_live_frames(sock, stream, stop, muted=None, *, split=False, mixer=None,
                 raise ValueError('音频数据不完整')
             if split:
                 publish(data)
+                if mixer is not None:
+                    mixer.deliver_remote_microphone(data[:BLOCK * 2])
                 data = mix_audio(data[:BLOCK * 2], data[BLOCK * 2:])
             if muted is None or not muted.is_set():
                 stream.write(mixer.adjust(data, 2) if mixer else data)
@@ -401,7 +480,7 @@ class LanWindow:
         if self.duplex:
             self.duplex.receive_muted.set()
             self.playback_button.configure(text='恢复播放')
-            self.status.set('已停止播放对方的声音 · 互连仍在运行')
+            self.status.set('已停止本地监听 · 互连和远端语音输入继续')
         elif self.receiver:
             self.receiver.stop_clients()
         self._stop_preview_playback()
@@ -435,6 +514,7 @@ class LanWindow:
             self.status.set(str(exc))
             return
         stop = threading.Event()
+        self.live_input_device = device
         self.live_stop = stop
         self.live_mic_muted.clear()
         result = SimpleQueue()

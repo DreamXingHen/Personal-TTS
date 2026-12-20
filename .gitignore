@@ -25,3 +25,4 @@ app/qwen3_tts_gguf/inference/bin/
 /packages/
 /*.zip
 /.venv/
+/runtime/
