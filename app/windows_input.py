@@ -260,6 +260,12 @@ class GlobalHotkey:
             thread.join(timeout=1)
 
 
+def main_key_down(spec):
+    _, key, _ = parse_hotkey(spec)
+    user32, _ = _win_dlls()
+    return bool(user32.GetAsyncKeyState(key) & 0x8000)
+
+
 def foreground_window():
     if sys.platform != 'win32':
         return 0

@@ -375,8 +375,10 @@ def speak(payload: dict):
                               seed=int(payload.get("seed", 42)))
     try:
         import sounddevice as sd
-        sd.play(audio, SAMPLE_RATE)
-        sd.wait()
+        from playback_marker import speaking
+        with speaking():
+            sd.play(audio, SAMPLE_RATE)
+            sd.wait()
         info["played"] = True
     except Exception as e:
         info["played"] = False

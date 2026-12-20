@@ -395,6 +395,7 @@ class DictationController:
         self.state = 'idle'
         self.recognizer = None
         self._recognizer_lock = threading.Lock()
+        self.resident = False
         self._capture = None
         self._session = 0
         self._target = 0
@@ -433,8 +434,6 @@ class DictationController:
         threading.Thread(target=work, name='dictation-model-load', daemon=True).start()
 
     def _get_recognizer(self):
-        if self.recognizer is not None:
-            return self.recognizer
         with self._recognizer_lock:
             if self._closed:
                 raise RuntimeError('语音输入已关闭')
@@ -446,7 +445,14 @@ class DictationController:
                     self.recognizer = TransducerRecognizer(self.model_dir)
                 else:
                     self.recognizer = WorkerRecognizer(executable, self.model_dir)
-        return self.recognizer
+            return self.recognizer
+
+    def release_model(self):
+        with self._recognizer_lock:
+            recognizer, self.recognizer = self.recognizer, None
+        close = getattr(recognizer, 'close', None)
+        if callable(close):
+            close()
 
     def _receive_remote(self, data):
         if self.state == 'recording' and self.source == 'remote':
@@ -495,8 +501,11 @@ class DictationController:
 
     def _transcribe_worker(self, pcm, rate, session, target):
         try:
-            recognizer = self._get_recognizer()
-            text = recognizer.transcribe(pcm, rate)
+            try:
+                text = self._get_recognizer().transcribe(pcm, rate)
+            finally:
+                if not self.resident:
+                    self.release_model()
         except Exception as exc:
             message = str(exc)
             self._post(lambda: self._complete(session, '', 'error', message))
@@ -544,11 +553,7 @@ class DictationController:
 
     def close(self):
         self.cancel()
-        with self._recognizer_lock:
-            self._closed = True
-            recognizer, self.recognizer = self.recognizer, None
-        close = getattr(recognizer, 'close', None)
-        if callable(close):
-            close()
+        self._closed = True
+        self.release_model()
         if getattr(self.lan.mixer, 'remote_microphone_listener', None) == self._receive_remote:
             self.lan.mixer.remote_microphone_listener = None

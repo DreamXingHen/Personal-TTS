@@ -4,7 +4,7 @@ from audio_tracks import publisher, Mixer
 import hashlib
 import hmac
 import io
-import json
+import preferences
 import logging
 from queue import Empty, SimpleQueue
 import secrets
@@ -348,15 +348,13 @@ class LanWindow:
         self.split = False
         self.retry = False
         self.duplex_audio = {}
-        try:
-            saved = json.loads((self.out_dir / 'lan_settings.json').read_text(encoding='utf-8'))
-            if isinstance(saved, dict):
-                self.host.set(str(saved.get('host', '')))
-                self.port.set(str(saved.get('port', PORT)))
-                if isinstance(saved.get('duplex_audio'), dict):
-                    self.duplex_audio = saved['duplex_audio']
-        except (OSError, ValueError, TypeError):
-            pass
+        saved = preferences.load(self.out_dir / 'lan_settings.json')
+        self.host.set(str(saved.get('host', '')))
+        self.port.set(str(saved.get('port', PORT)))
+        if isinstance(saved.get('duplex_audio'), dict):
+            self.duplex_audio = saved['duplex_audio']
+        self.draining = []
+        self.can_rescan = lambda: False
         frame = ttk.Frame(self.window, padding=18)
         frame.pack(fill='both', expand=True)
         address_row = ttk.Frame(frame); address_row.grid(row=0, column=0, columnspan=4, sticky='w', pady=(0, 12))
@@ -410,15 +408,26 @@ class LanWindow:
         try: self.window.after(0, lambda: self.status.set(message))
         except RuntimeError: pass
 
+    def ready_for_devices(self):
+        self.draining = [receiver for receiver in self.draining if receiver.clients]
+        return not (self.draining or self.duplex or self.live_stop or self.receiver) and self.can_rescan()
+
     def load_devices(self):
         try:
             import sounddevice as sd
+            if self.ready_for_devices():
+                # PortAudio caches device indices. Never terminate an active stream.
+                if sd._initialized:
+                    sd._terminate()
+                sd._initialize()
             devices = sd.query_devices()
             self.inputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_input_channels'] > 0]
             self.outputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_output_channels'] > 0]
             for box, items in [(self.input, self.inputs), (self.output, self.outputs)]:
                 key = 'input' if box is self.input else 'output'
-                selected = box.get() or self.duplex_audio.get(key, '')
+                selected = box.get()
+                if not selected or selected == '请重新选择设备':
+                    selected = self.duplex_audio.get(key, '')
                 box['values'] = ['系统默认'] + ['%d: %s' % item for item in items]
                 if selected in box['values']:
                     box.set(selected)
@@ -426,6 +435,7 @@ class LanWindow:
                     name = str(selected).partition(': ')[2]
                     matches = [n for n, item in enumerate(items, 1) if item[1] == name]
                     if name and len(matches) != 1:
+                        self.duplex_audio[key] = selected
                         box.set('请重新选择设备')
                     else:
                         box.current(matches[0] if matches else 0)
@@ -464,7 +474,10 @@ class LanWindow:
             self.status.set('开启接收失败：%s' % exc)
 
     def stop_receive(self):
-        if self.receiver: self.receiver.stop(); self.receiver = None
+        if self.receiver:
+            self.receiver.stop()
+            self.draining.append(self.receiver)
+            self.receiver = None
         self._stop_preview_playback()
         self.status.set('接收已关闭')
 
@@ -621,9 +634,15 @@ class LanWindow:
     def close(self):
         try:
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            self.duplex_audio.update(input=self.input.get(), output=self.output.get())
+            for key, box in (('input', self.input), ('output', self.output)):
+                if box.current() >= 0:
+                    self.duplex_audio[key] = box.get()
             settings = {'host': self.host.get().strip(), 'port': self.port.get(), 'duplex_audio': self.duplex_audio}
-            (self.out_dir / 'lan_settings.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
-        except OSError:
-            pass
-        self.stop_duplex(); self.stop_live(); self.stop_receive()
+            preferences.save(self.out_dir / 'lan_settings.json', settings)
+        except OSError as exc:
+            logger.warning('保存通讯设置失败：%s', exc)
+        self.stop_duplex()
+        self.stop_live()
+        self.stop_receive()
+        if self.duplex:
+            self.duplex.finished.wait(timeout=1)

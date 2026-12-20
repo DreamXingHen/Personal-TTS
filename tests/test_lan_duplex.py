@@ -84,6 +84,63 @@ class DuplexTests(unittest.TestCase):
         again = self.session(1, listen=True, port=host.port)
         self.stop_session(again)
 
+    def test_tts_reuses_connected_pair_without_starting_a_microphone(self):
+        import io
+        import wave
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from panel_bridge import Bridge, request
+        import mcp_server
+        host = self.session(1, listen=True, microphone=False)
+        self.session(2, port=host.port)
+        self.expect_frame(2, SILENCE)
+        audio = io.BytesIO()
+        with wave.open(audio, 'wb') as out:
+            out.setparams((1, 2, 24000, 0, 'NONE', ''))
+            out.writeframes(self.sent[1][:BLOCK])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'bridge.json'
+            bridge = Bridge(SimpleNamespace(duplex=host), path)
+            try:
+                def local(*args, **kwargs):
+                    return request(*args, **kwargs, path=path)
+                with patch('panel_bridge.request', local), patch.object(
+                        mcp_server, '_synth', return_value=({}, {}, audio.getvalue(), 1)):
+                    result = mcp_server.tool_play({'target': 'remote', 'text': '测试'})
+                    self.assertTrue(result['sent_to_peer'])
+                    self.assertFalse(result['played_on_host'])
+                self.expect_frame(2, self.sent[1])
+                with self.assertRaisesRegex(RuntimeError, '对象已变化'):
+                    local(b'0' * 32, audio.getvalue())
+                host.stop()
+                with self.assertRaises(RuntimeError):
+                    local()
+            finally:
+                bridge.close()
+            self.assertFalse(path.exists())
+
+    def test_both_plays_the_same_frames_locally(self):
+        from duplex_speech import SpeechChannel
+        channel = SpeechChannel()
+        received = []
+        with patch('sounddevice.RawOutputStream') as output:
+            output.return_value.__enter__.return_value.write.side_effect = lambda data: received.append(
+                (data, channel.pull()))
+            channel.play([self.sent[1][:3], self.sent[1][3:]], 48000, both=True)
+        self.assertEqual(received, [(self.sent[1], self.sent[1])])
+
+    def test_duplex_stream_merges_only_into_playback_track(self):
+        from duplex_speech import SpeechChannel
+        from lan_duplex import send_input_frames
+        channel = SpeechChannel()
+        channel.push(self.sent[2])
+        stop = threading.Event()
+        with patch('lan_duplex.send_frame', side_effect=lambda *_: stop.set()) as send:
+            send_input_frames(None, stop, microphone=True, device=1, playback='', application='',
+                              speech=channel, split=True)
+        self.assertEqual(send.call_args.args[1], self.sent[1] + self.sent[2])
+
     def test_ping_keeps_waiting_slot_and_reconnects_after_drop(self):
         from lan_audio import connect
         host = self.session(1, listen=True, retry=True)

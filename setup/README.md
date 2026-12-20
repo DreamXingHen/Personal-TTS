@@ -34,7 +34,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-tts.txt
 ~~~
 
-语音合成和语音输入共用这个虚拟环境。精简面板 Python 会自动调用 `.venv` 启动常驻识别进程。已有兼容的完整运行环境可以继续使用。添加模型后按语音输入快捷键，会重新检测原先缺失的文件。
+语音合成和语音输入共用这个虚拟环境。精简面板 Python 会自动调用 `.venv` 启动识别进程，是否常驻由「语音输入」页控制。已有兼容的完整运行环境可以继续使用。添加模型后按语音输入快捷键，会重新检测原先缺失的文件。
 
 更换电脑或移动目录后请重新创建虚拟环境。环境不完整时可点击「修复 .venv」，依赖文件已存在但加载失败时可点击「校验并修复 .venv」。重建会先保留旧目录到 `.setup/venv-backup-*`。日志见 `log/environment.log`，Python 安装器日志见 `.setup/python-install.log`。若 Windows 正在安装 Python，停止操作会等待该步骤完成。
 

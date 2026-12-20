@@ -48,3 +48,13 @@ LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相
 - **语音输入没有自动上屏**。目标窗口在录音期间失去焦点，或窗口以管理员权限运行而面板不是同一权限时，文字会复制到剪贴板。可手动粘贴，或调整快捷键后重试。
 
 返回 [README](README.md)。
+
+## 互连播报与排查
+
+实时互连完成配对后，在「语音合成」选择「互连 · 远端」或「互连 · 两端」，直接使用当前配对，无需再开接收端。两端播放时本机播报走默认扬声器。整句和流式均可用。合成声混入发送播放声轨，受「发送播放声」音量控制，不进入麦克风分轨。没有勾选麦克风、没有采集软件声音也可播报。断线后不补发，请确认对端后重试。
+
+- 没声音时，检查发送播放声、对端本地播放音量以及对端是否停止收听。MCP 的 `play` 另设 `target`，详见 [MCP 使用指南](MCP使用指南.md)。
+- 收到 Windows 设备变更通知后，面板在通讯、播放和录音空闲时刷新设备。使用中断开时先暂停通讯，在「通讯设置」刷新并重新选择，确认后再启动。无法唯一匹配原设备时需手选，不自动改用其他麦克风。
+- 两台电脑间的音频仍使用原有局域网协议。MCP 与面板只在本机回环地址通信。临时令牌保存在当前用户的 `%LOCALAPPDATA%\Personal-TTS`，退出互连后清理。
+
+实现参考 [Windows 登录启动](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)、[全局快捷键](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)和[通知区域](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)。

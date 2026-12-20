@@ -2,6 +2,9 @@
 # -*- coding: utf-8 -*-
 """Personal-TTS控制面板。"""
 import ctypes
+import desktop
+import preferences
+from playback_marker import speaking
 from ctypes import wintypes
 import json
 import os
@@ -203,6 +206,10 @@ def stop_service():
 class Panel:
     def __init__(self, root):
         self.root = root
+        self.tray = self.bridge = None
+        self.general_path = OUT_DIR / 'panel_settings.json'
+        self.minimized = tk.BooleanVar(value=preferences.load(self.general_path).get('minimized') is True)
+        self.startup = tk.BooleanVar(value=desktop.startup_enabled())
         self.busy = False
         self.ready = False
         self.service_online = False
@@ -234,6 +241,7 @@ class Panel:
         self.title_label.pack(side='left')
         self.settings_button = self.button(header, '设置', self.show_settings)
         self.settings_button.pack(side='right')
+        self.button(header, '收至托盘', self.hide).pack(side='right')
         self.button(header, '环境与模型', self.show_requirements).pack(side='right', padx=6)
 
         body = tk.Frame(root, bg=BG)
@@ -254,6 +262,13 @@ class Panel:
         lan_settings = ttk.Frame(self.settings)
         self.settings.add(voice_settings, text='语音设置')
         self.settings.add(lan_settings, text='通讯设置')
+        general = ttk.Frame(self.settings, padding=18)
+        self.settings.add(general, text='通用与关于')
+        ttk.Label(general, text=f'Personal-TTS  {desktop.VERSION}   ·   Apache-2.0').pack(anchor='w', pady=10)
+        for label, var in [('登录 Windows 时启动', self.startup), ('启动后收至托盘', self.minimized)]:
+            ttk.Checkbutton(general, text=label, variable=var, command=self.save_general).pack(anchor='w', pady=6)
+        ttk.Label(general, text='托盘图标可重新打开面板。关闭窗口退出面板，独立合成服务仍可使用。').pack(anchor='w', pady=10)
+        self.button(general, '恢复默认设置', self.reset_preferences).pack(anchor='w')
         import lan_audio
         self.lan = lan_audio.LanWindow(lan_settings, OUT_DIR)
 
@@ -289,11 +304,9 @@ class Panel:
         self.text.pack(fill='both', expand=True)
         row = ttk.Frame(tts)
         row.pack(fill='x', pady=(14, 0))
-        self.lan_playback = tk.BooleanVar(value=False)
-        self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放'], width=12)
+        self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放', '互连 · 远端', '互连 · 两端'], width=16)
         self.play_mode.current(0)
         self.play_mode.pack(side='left')
-        self.play_mode.bind('<<ComboboxSelected>>', lambda event: self.lan_playback.set(self.play_mode.current() == 1))
         self.play_button = self.button(row, '播放', self.play_audio, primary=True)
         self.play_button.pack(side='right')
         self.service_button = self.button(row, '启动服务', self.toggle_service)
@@ -354,10 +367,81 @@ class Panel:
 
         from dictation_panel import DictationPanel
         self.dictation = DictationPanel(self, dictation, OUT_DIR / 'dictation_settings.json')
+        self.lan.can_rescan = lambda: not self.busy and self.dictation.controller.state == 'idle'
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.update_service_controls()
         self.show_main()
         self.refresh()
+
+    def attach_desktop(self, instance):
+        from tray import Tray
+        try:
+            self.tray = Tray(self.root, self.close)
+        except OSError as error:
+            preferences.warnings.append(str(error))
+        if preferences.warnings:
+            messagebox.showwarning('Personal-TTS', '\n'.join(preferences.warnings), parent=self.root)
+        elif self.minimized.get():
+            self.hide()
+
+        def poll():
+            if instance.requested():
+                if self.tray:
+                    self.tray.show()
+                else:
+                    self.root.deiconify()
+            if self.tray and self.tray.changed and self.lan.ready_for_devices():
+                self.tray.changed = False
+                self.lan.load_devices()
+            self.root.after(600, poll)
+        poll()
+
+    def hide(self):
+        if self.tray and self.tray.active:
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def save_general(self):
+        try:
+            desktop.set_startup(self.startup.get())
+            preferences.save(self.general_path, {'minimized': self.minimized.get()})
+        except OSError as error:
+            self.startup.set(desktop.startup_enabled())
+            messagebox.showerror('设置保存失败', str(error), parent=self.root)
+
+    def reset_preferences(self):
+        from dictation_panel import DEFAULT_HOTKEY
+        d = self.dictation
+        if (self.lan.receiver or self.lan.live_stop or self.lan.duplex or self.busy
+                or d.loading or d.controller.state != 'idle'):
+            messagebox.showinfo('恢复默认设置', '请先结束通讯、播放或语音输入。', parent=self.root)
+            return
+        if not messagebox.askyesno('恢复默认设置', '重置启动、通讯与语音输入偏好？保留模型、音色和文件。', parent=self.root):
+            return
+        self.startup.set(False)
+        self.minimized.set(False)
+        self.save_general()
+        self.lan.host.set('')
+        self.lan.secret.set('')
+        self.lan.port.set('18654')
+        self.lan.duplex_audio = {}
+        for box in (self.communication_mode, self.duplex_role, self.duplex_playback,
+                    self.play_mode, self.synthesis_mode, self.lan.input, self.lan.output):
+            if box['values']:
+                box.current(0)
+        self.duplex_app.set('')
+        self.duplex_mic.set(True)
+        self.split.set(False)
+        self.retry.set(False)
+        self.reset_levels()
+        self.update_duplex_options()
+        d.hold.set(False)
+        d.resident.set(False)
+        d.change_resident()
+        d.source_box.current(0)
+        d.apply_hotkey(DEFAULT_HOTKEY)
+        d.change_source()
 
     def reset_levels(self):
         for control in self.level_controls:
@@ -416,6 +500,15 @@ class Panel:
         self.update_duplex_options()
 
     def update_duplex_options(self):
+        # Offer the local MCP route only for the lifetime of a duplex session.
+        if self.lan.duplex and not self.bridge:
+            from panel_bridge import Bridge
+            try:
+                self.bridge = Bridge(self.lan)
+            except OSError as exc:
+                self.lan.status.set(f'MCP 互连播报不可用：{exc}')
+        elif self.bridge and not self.lan.duplex:
+            self.close_bridge()
         mode = self.communication_mode.current()
         active = self.lan.duplex or self.lan.live_stop
         if mode in (1, 2):
@@ -434,7 +527,7 @@ class Panel:
         if self.duplex_playback.current() == 0:
             hint = '当前只发送麦克风。'
             if no_source:
-                hint = '当前仅收听。' if mode == 2 else '请勾选发送麦克风，或选择要发送的播放声音。'
+                hint = '不采集本机音源，仍可向互连对端播报。' if mode == 2 else '请勾选发送麦克风，或选择要发送的播放声音。'
             self.duplex_audio_hint.configure(text=hint)
             self.duplex_audio_hint.pack(anchor='w')
         else:
@@ -646,6 +739,14 @@ class Panel:
         path.mkdir(parents=True, exist_ok=True)
         os.startfile(str(path))
 
+    def close_bridge(self):
+        if self.bridge:
+            try:
+                self.bridge.close()
+            except OSError:
+                logging.getLogger('xingmeng.panel').exception('关闭播报通道失败')
+            self.bridge = None
+
     def close(self):
         window = self.requirements_window
         if window is not None and window.busy:
@@ -655,6 +756,8 @@ class Panel:
                 window.cancel()
             self.root.after(150, self.close)
             return
+        if self.tray:
+            self.tray.close()
         self.dictation.close()
         if self.requirements_window is not None:
             self.requirements_window.close_now()
@@ -665,6 +768,7 @@ class Panel:
                                  'playback': DUPLEX_PLAYBACK_SOURCES[self.duplex_playback.current()],
                                  'application': self.duplex_app.get() or self.lan.duplex_audio.get('application', '')}
         self.lan.close()
+        self.close_bridge()
         self.root.destroy()
 
     def show_requirements(self):
@@ -733,16 +837,23 @@ class Panel:
         else:
             self.try_listen()
 
+    def playback_route(self):
+        from duplex_speech import current
+        mode = self.play_mode.current()
+        if mode >= 2:
+            return None, current(self.lan.duplex), mode == 3
+        return self.lan.params() if mode == 1 else None, None, False
+
     def try_listen(self):
         values = self.synthesis_input()
         if values is None:
             return
         text, voice = values
-        target = None
-        if self.lan_playback.get():
-            try: target = self.lan.params()
-            except Exception as exc:
-                messagebox.showerror('Personal-TTS', '请先在设置的「通讯设置」中填写接收端：%s' % exc); return
+        try:
+            target, channel, both = self.playback_route()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Personal-TTS', str(exc), parent=self.root)
+            return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')
             req = urllib.request.Request(BASE + '/tts', data=data, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
@@ -751,12 +862,16 @@ class Panel:
             OUT_DIR.mkdir(parents=True, exist_ok=True)
             path = OUT_DIR / '_preview.wav'
             path.write_bytes(audio)
-            if target:
+            if channel:
+                channel.play_wav(audio, both)
+            elif target:
                 import lan_audio
-                lan_audio.send_audio(*target, audio)
+                with speaking():
+                    lan_audio.send_audio(*target, audio)
             else:
                 import winsound
-                winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                with speaking():
+                    winsound.PlaySound(str(path), winsound.SND_FILENAME)
         self.status.config(text='正在生成并发送到局域网…' if target else '正在生成试听…')
         self.async_call(work)
 
@@ -781,21 +896,25 @@ class Panel:
         if values is None:
             return
         text, voice = values
-        target = None
-        if self.lan_playback.get():
-            try: target = self.lan.params()
-            except Exception as exc:
-                messagebox.showerror('Personal-TTS', '请先在设置的「通讯设置」中填写接收端：%s' % exc); return
+        try:
+            target, channel, both = self.playback_route()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Personal-TTS', str(exc), parent=self.root)
+            return
         def work():
             data = json.dumps({'text': text, 'voice': voice}, ensure_ascii=False).encode('utf-8')
             req = urllib.request.Request(BASE + '/tts/stream', data=data, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
             with urllib.request.urlopen(req, timeout=300) as response:
                 rate = int(response.headers.get('X-Sample-Rate', '24000'))
+                if channel:
+                    channel.play(iter(lambda: response.read(4096), b''), rate, both)
+                    return
                 if target:
-                    send_stream_to_lan(response, target, rate)
+                    with speaking():
+                        send_stream_to_lan(response, target, rate)
                     return
                 import sounddevice as sd
-                with sd.RawOutputStream(samplerate=rate, channels=1, dtype='int16') as stream:
+                with speaking(), sd.RawOutputStream(samplerate=rate, channels=1, dtype='int16') as stream:
                     carry = b''
                     while True:
                         chunk = response.read(4096)
@@ -809,19 +928,25 @@ class Panel:
         self.async_call(work)
 
 def main():
+    instance = desktop.Instance()
+    if not instance.primary:
+        return
     logger = configure('panel')
     logger.info('控制面板启动')
     try:
         root = tk.Tk()
         def report_callback_exception(exc_type, exc_value, exc_traceback):
             logger.error('界面回调失败', exc_info=(exc_type, exc_value, exc_traceback))
+            messagebox.showerror('操作失败', str(exc_value), parent=root)
         root.report_callback_exception = report_callback_exception
-        Panel(root)
+        panel = Panel(root)
+        panel.attach_desktop(instance)
         root.mainloop()
     except Exception:
         logger.exception('控制面板异常退出')
         raise
     finally:
+        instance.close()
         logger.info('控制面板退出')
 
 if __name__ == '__main__':

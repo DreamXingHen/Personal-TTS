@@ -135,7 +135,7 @@ def validate_playback(playback, application):
         raise ValueError('请选择要发送的软件音源')
 
 
-def send_input_frames(conn, stop, *, microphone, device, playback, application, mic_muted=None, split=False, mixer=None):
+def send_input_frames(conn, stop, *, microphone, device, playback, application, mic_muted=None, split=False, mixer=None, speech=None):
     with ExitStack() as inputs:
         mic = inputs.enter_context(open_live_input(device)) if microphone else None
         playing = inputs.enter_context(PlaybackCapture(playback, application)) if playback else None
@@ -155,6 +155,10 @@ def send_input_frames(conn, stop, *, microphone, device, playback, application, 
             if stop.is_set():
                 return
             audio = playing.read() if playing is not None else SILENCE
+            if speech:
+                frame = speech.pull()
+                if frame:
+                    audio = mix_audio(audio, frame)
             if mixer:
                 voice, audio = mixer.adjust(voice, 0), mixer.adjust(audio, 1)
             send_frame(conn, voice + audio if split else mix_audio(voice, audio))
@@ -178,6 +182,7 @@ class DuplexSession:
         self.mic_muted = threading.Event()
         self.receive_muted = threading.Event()
         self.stopped = threading.Event()
+        self.speech = None
         self.finished = threading.Event()
         self.lock = threading.Lock()
         self.listener = self.connection = None
@@ -208,6 +213,9 @@ class DuplexSession:
 
     def stop(self):
         self.stopped.set()
+        channel = self.speech
+        if channel:
+            channel.closed.set()
         self._close_transport()
 
     def _close_transport(self):
@@ -316,6 +324,8 @@ class DuplexSession:
             self.finished.set()
 
     def _exchange(self, conn, peer):
+        from duplex_speech import SpeechChannel
+        speech = SpeechChannel()
         ending = threading.Event()
         outgoing_error = []
 
@@ -323,7 +333,7 @@ class DuplexSession:
             try:
                 send_input_frames(conn, ending, microphone=self.microphone, device=self.input_device,
                                   playback=self.playback, application=self.application, mic_muted=self.mic_muted,
-                                  split=self.split, mixer=self.mixer)
+                                  split=self.split, mixer=self.mixer, speech=speech)
             except Exception as error:
                 if not ending.is_set() and not self.stopped.is_set():
                     outgoing_error.append(error)
@@ -331,15 +341,18 @@ class DuplexSession:
 
         with open_live_output(self.output_device) as output:
             worker = threading.Thread(target=send, name='duplex-audio-send', daemon=True)
+            self.speech = speech
             worker.start()
-            self.on_status(f'实时互连已配对 · {peer}')
             try:
+                self.on_status(f'实时互连已配对 · {peer}')
                 play_live_frames(conn, output, self.stopped, self.receive_muted,
                                  split=self.split, mixer=self.mixer)
             except (OSError, EOFError):
                 if not outgoing_error:
                     raise
             finally:
+                speech.closed.set()
+                self.speech = None
                 ending.set()
                 _close_socket(conn)
                 worker.join(timeout=2)

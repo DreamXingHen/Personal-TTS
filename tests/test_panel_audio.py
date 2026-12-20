@@ -61,7 +61,7 @@ class CommunicationPanelTests(unittest.TestCase):
             tabs = [ui.main_tabs.tab(tab, 'text') for tab in ui.main_tabs.tabs()]
             self.assertIn('语音输入', tabs)
             self.assertNotIn('音频路由', tabs)
-            self.assertEqual(tuple(ui.play_mode['values']), ('本机播放', '局域网播放'))
+            self.assertEqual(tuple(ui.play_mode['values']), ('本机播放', '局域网播放', '互连 · 远端', '互连 · 两端'))
             ui.duplex_playback.current(2)
             ui.dictation.source_box.current(1)
             ui.dictation.change_source()
@@ -106,6 +106,16 @@ class CommunicationPanelTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertFalse(ui.requirements_window.busy)
                 done.assert_called_once()
+            with patch('dictation_panel.main_key_down', return_value=False), patch.object(
+                    ui.dictation, 'toggle') as toggle, patch.object(ui.dictation.controller, 'finish') as finish:
+                ui.dictation.hold.set(True)
+                ui.dictation.controller.state = 'recording'
+                ui.dictation.held_key = ui.dictation.bound_hotkey
+                ui.dictation.parent.after_cancel(ui.dictation.poll_id)
+                ui.dictation.poll()
+                finish.assert_called_once()
+                toggle.assert_not_called()
+                ui.dictation.controller.state = 'idle'
             ui.lan.secret.set('transient-code')
             ui.close()
             saved = (Path(directory) / 'lan_settings.json').read_text(encoding='utf-8')

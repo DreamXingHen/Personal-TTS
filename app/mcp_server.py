@@ -52,7 +52,7 @@ OUT_DIR = Path(os.environ.get("XINGMENG_OUT") or (ROOT / "out"))
 VOICE_DIR = ROOT / 'voice'
 
 SERVER_NAME = "xingmeng-tts"
-SERVER_VERSION = "1.1.0"
+from desktop import VERSION as SERVER_VERSION
 PROTOCOL_FALLBACK = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = {'2024-11-05', '2025-03-26', '2025-06-18'}
 _start_lock = threading.Lock()
@@ -245,6 +245,17 @@ def tool_play(args):
     text = (args.get("text") or "").strip()
     if not text:
         raise ValueError("text 不能为空")
+    target = args.get("target", "local")
+    if target not in ("local", "remote", "both"):
+        raise ValueError("target 应为 local、remote 或 both")
+    if target != "local":
+        from panel_bridge import request
+        identity = request()
+        started = time.monotonic()
+        _, _, audio, _ = _synth(text, args)
+        request(identity, audio, both=target == "both")
+        return dict(played_on_host=target == "both", sent_to_peer=True, target=target,
+                    wall_seconds=round(time.monotonic() - started, 2))
     payload = {"text": text}
     for key in ("voice", "language", "temperature", "seed"):
         if args.get(key) is not None:
@@ -349,7 +360,9 @@ def tool_lan_send_tts(args):
     if not text: raise ValueError('text 不能为空')
     payload, headers, body, wall = _synth(text, args)
     if len(body) > lan_audio.MAX_AUDIO: raise ValueError('生成的 WAV 超过 32 MB')
-    lan_audio.send_audio(ip, port, code, body)
+    from playback_marker import speaking
+    with speaking():
+        lan_audio.send_audio(ip, port, code, body)
     return {'sent': True, 'ip': ip, 'port': port, 'bytes': len(body), 'synthesis_seconds': round(wall, 2)}
 
 def tool_lan_mic_start(args):
@@ -412,11 +425,12 @@ TOOLS = [
     },
     {
         "name": "play",
-        "description": "把文本合成后直接在本机扬声器播放（不生成文件）。用于让用户立刻听到效果。",
+        "description": "合成并播放，默认本机。remote / both 复用面板已配对的实时互连。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "要朗读的文本"},
+                "target": {"type": "string", "enum": ["local", "remote", "both"], "default": "local"},
                 "voice": {"type": "string", "description": "音色名，默认第一个"},
                 "language": {"type": "string", "description": "语言，默认 chinese"},
                 "temperature": {"type": "number", "description": "采样温度，默认 0.6"},
@@ -514,7 +528,7 @@ def dispatch(msg):
             "protocolVersion": negotiated,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": ("本机星梦语音 TTS。用 speak 合成 WAV 文件，用 play 直接在本机播放；"
+            "instructions": ("本机星梦语音 TTS。用 speak 合成 WAV 文件，play 默认本机播放，target 为 remote 或 both 时复用面板实时互连。"
                              "音色在软件目录的 voice 文件夹下配置（同名 wav + txt）。"),
         })
 

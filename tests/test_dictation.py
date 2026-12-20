@@ -188,6 +188,7 @@ class ControllerTests(unittest.TestCase):
             controller.finish()
             self.assertEqual(controller.state, 'transcribing')
             self.wait_result(controller)
+            self.assertIsNone(controller.recognizer)
         send.assert_called_once_with('你好 world')
         self.assertEqual(self.states[-1], 'idle')
         self.assertEqual(self.results[-1], ('你好 world', 'inserted', ''))
@@ -208,6 +209,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_remote_input_uses_realtime_microphone_track(self):
         controller = self.controller(remote_ready=True)
+        controller.resident = True
         self.addCleanup(controller.close)
         controller.set_source('remote')
         with patch('dictation.foreground_window', return_value=101), \

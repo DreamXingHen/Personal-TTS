@@ -20,7 +20,7 @@ LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相
 ## Agent 使用约定
 
 - 通过 `tools/list` 发现工具，通过客户端提供的工具调用接口传入名称和 `arguments`；文中 JSON 是 **`tools/call` 的 params 对象**，不是完整的 JSON-RPC 消息。按客户端要求构造调用，不要将这些 JSON 当 shell 命令运行。规范参见 [MCP 官方客户端指南](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-client.html)。
-- 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，对方电脑播放文字用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”选项不控制 MCP 的 `speak`、`play`。
+- 先确定目的：保存文件用 `speak`，本机扬声器用 `play`，实时互连用 `play` 的 `target`，单独的接收端用 `lan_send_tts`，发送已有文件用 `lan_send_wav`。控制面板“局域网播放”选项不控制 MCP 的 `speak`、`play`。
 - 发布版不含示例音色。合成前按[音色设置](voice/README.md)添加文件。选择音色前调用 `tts_voices`，使用返回的实际名称，不要假设示例名称存在。指定 `voice` 的合成会改变共享 TTS 服务当前默认音色；与界面或其他客户端共用时要考虑这个影响。
 - `lan_status` 只查看当前 MCP 进程启动的接收器和麦克风；无法反映控制面板或另一个 MCP 进程的状态。进程退出后，该进程的接收和麦克风发送会停止。控制面板和 MCP 的接收器同端口不能同时监听。
 - 「实时互连」、双端分轨、断线重连和三路音量由控制面板管理，MCP 麦克风发送保持单路。要给 LiveWatch 提供远端麦克风和播放声，请用两端面板开启分轨，详见[局域网配置](LAN.md)。通过 MCP 发送 TTS、WAV 或麦克风时，对端仍使用「接收」或 `lan_receive_start`。等候互连配对和 MCP 接收器需使用不同端口。
@@ -71,7 +71,7 @@ LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相
 | 工具 | 参数 | 成功时返回及效果 |
 | --- | --- | --- |
 | `speak` | 必填 `text`；可选 `voice`、`language`、`temperature`、`seed`、`max_steps`、`out_dir`、`filename` | 生成 WAV。返回 `file`、`bytes`、`voice`、`audio_seconds`、`first_audio_ms`、`rtf`、`wall_seconds`、`text_chars`、`sample_rate`。`out_dir` 默认软件的 `out/`（或 `XINGMENG_OUT`），建议传绝对路径；`filename` 自动补 `.wav`。 |
-| `play` | 必填 `text`；可选 `voice`、`language`、`temperature`、`seed` | 在运行 TTS 服务的电脑直接播放，等待播放完成。返回 `played`、`played_on_host`、`voice`、`audio_seconds`、`wall_seconds` 等；不保存 WAV 文件。 |
+| `play` | 必填 `text`；可选 `voice`、`language`、`temperature`、`seed`、`target` | 默认在运行 TTS 服务的电脑直接播放，等待播放完成。返回 `played`、`played_on_host`、`voice`、`audio_seconds`、`wall_seconds` 等；不保存 WAV 文件。 |
 
 两者在服务未就绪时会尝试启动模型。`rtf` 是合成耗时与音频时长之比，较低表示更快；音频时长、延迟和耗时分别以秒、毫秒、秒计。文件返回路径位于 MCP 服务器电脑，客户端不一定能直接访问。
 
@@ -81,6 +81,14 @@ LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相
 ```json
 {"name":"play","arguments":{"text":"这段声音在本机播放。"}}
 ```
+
+### 让已配对的另一台电脑播放
+
+```json
+{"name":"play","arguments":{"text":"准备好了","target":"remote"}}
+```
+
+`target` 默认 `local`。选 `remote` 仅发送，`both` 同时在本机播放。请先打开同目录的控制面板并完成实时互连。MCP 通过仅限本机的临时端口和随机令牌复用该连接，无需重新提供配对码。返回 `target`、`sent_to_peer`、`played_on_host` 和 `wall_seconds`。发送结果表示已送入互连音频流，不能确认对方扬声器是否静音。连接变化时请确认设备后重新调用。更新后需重新连接 MCP 客户端。
 
 ### 局域网接收与设备
 

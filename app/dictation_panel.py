@@ -1,7 +1,8 @@
 """Tk controls and non-activating overlay for local speech-to-text input."""
 from pathlib import Path
 from queue import Empty, SimpleQueue
-import json
+import preferences
+from windows_input import main_key_down
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -89,7 +90,7 @@ class DictationOverlay:
         self.meter.pack(fill='x', pady=(8, 5))
         bottom = tk.Frame(frame, bg='#181c2e')
         bottom.pack(fill='x')
-        self.hint = tk.Label(bottom, text='再按 %s 结束' % hotkey, bg='#181c2e', fg='#a6aec6',
+        self.hint = tk.Label(bottom, text=('松开 %s 结束' if hold else '再按 %s 结束') % hotkey, bg='#181c2e', fg='#a6aec6',
                              font=('Microsoft YaHei UI', 8))
         self.hint.pack(side='left')
         if on_cancel:
@@ -103,10 +104,10 @@ class DictationOverlay:
         self.window.geometry('%dx%d+%d+%d' % (width, height, x, y))
         show_without_activation(self.window)
 
-    def recording(self, hotkey):
+    def recording(self, hotkey, hold=False):
         self._cancel_close()
         self.title.configure(text='正在聆听')
-        self.hint.configure(text='再按 %s 结束' % hotkey)
+        self.hint.configure(text=('松开 %s 结束' if hold else '再按 %s 结束') % hotkey)
         self.meter.configure(value=0)
         self.timer.configure(text='00:00')
         self._show()
@@ -169,7 +170,11 @@ class DictationPanel:
         self.hotkey_events = SimpleQueue()
         self.model_error = ''
         self.bound_hotkey = ''
-        saved = self._load_settings()
+        saved = preferences.load(self.settings_path)
+        self.hold = tk.BooleanVar(value=saved.get('hold') is True)
+        self.resident = tk.BooleanVar(value=saved.get('resident') is True)
+        self.loading = False
+        self.held_key = None
         self.hotkey_var = tk.StringVar(value=saved.get('hotkey') or DEFAULT_HOTKEY)
         self.source_var = tk.StringVar(value=saved.get('source_label', '本机麦克风'))
         if self.source_var.get() not in SOURCE_LABELS:
@@ -195,7 +200,7 @@ class DictationPanel:
 
     def _build(self, parent):
         ttk.Label(parent, text='全局语音输入', font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w')
-        ttk.Label(parent, text='点击任意文本框，按快捷键开始；再次按下结束，文字会输入到开始时的窗口。',
+        ttk.Label(parent, text='选中文本框后按快捷键。默认再按一次结束，也可以选择按住说话。',
                   style='Muted.TLabel', wraplength=580).pack(anchor='w', pady=(3, 12))
         row = ttk.Frame(parent)
         row.pack(fill='x', pady=(0, 9))
@@ -206,6 +211,8 @@ class DictationPanel:
         self.panel.button(row, '保存快捷键', self.save_hotkey).pack(side='left', padx=2)
         row = ttk.Frame(parent)
         row.pack(fill='x', pady=(0, 9))
+        self.hold_box = ttk.Checkbutton(row, text='按住说话', variable=self.hold, command=self.save_settings)
+        self.hold_box.pack(side='right')
         ttk.Label(row, text='录音来源').pack(side='left')
         self.source_box = ttk.Combobox(row, textvariable=self.source_var, state='readonly', width=14,
                                        values=list(SOURCE_LABELS))
@@ -216,7 +223,8 @@ class DictationPanel:
         row = ttk.Frame(parent)
         row.pack(fill='x', pady=(0, 12))
         self.panel.button(row, '重新检测模型', self.refresh_model).pack(side='left')
-        self.panel.button(row, '预加载模型', self.preload_model).pack(side='left', padx=6)
+        self.resident_box = ttk.Checkbutton(row, text='转录模型常驻', variable=self.resident, command=self.change_resident)
+        self.resident_box.pack(side='left', padx=6)
         self.panel.button(row, '准备运行环境', self.panel.show_requirements).pack(side='left')
         self.panel.button(row, '打开模型目录', lambda: self.panel.open_dir(MODEL_DIR.parent)).pack(side='left')
         ttk.Separator(parent).pack(fill='x', pady=(0, 10))
@@ -228,23 +236,17 @@ class DictationPanel:
             '管理员窗口和安全控件可能阻止自动输入，此时文字会复制到剪贴板，可手动粘贴。'),
             style='Muted.TLabel', wraplength=580, justify='left').pack(anchor='w', pady=(14, 0))
 
-    def _load_settings(self):
-        try:
-            value = json.loads(self.settings_path.read_text(encoding='utf-8'))
-            return value if isinstance(value, dict) else {}
-        except (OSError, ValueError, TypeError):
-            return {}
-
     def save_settings(self):
         try:
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 'hotkey': self.bound_hotkey or self.hotkey_var.get().strip(),
                 'source_label': self.source_var.get(),
+                'hold': self.hold.get(), 'resident': self.resident.get(),
             }
-            self.settings_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-        except OSError:
-            pass
+            preferences.save(self.settings_path, payload)
+        except OSError as exc:
+            self.status_var.set('保存设置失败：' + str(exc))
 
     def _hotkey_triggered(self):
         self.hotkey_events.put(True)
@@ -256,8 +258,18 @@ class DictationPanel:
             triggered = False
         else:
             triggered = True
-        if triggered:
-            self.toggle()
+        if triggered and self.loading:
+            self.notify('转录模型加载中，请稍后再试')
+        if triggered and not self.loading:
+            if not self.hold.get():
+                self.toggle()
+            elif self.controller.state == 'idle':
+                self.toggle()
+                if self.controller.state == 'recording':
+                    self.held_key = self.bound_hotkey
+        if self.held_key and not main_key_down(self.held_key):
+            self.held_key = None
+            self.controller.finish()
         self.controller.auto_stop_if_needed()
         if self.overlay and self.controller.state == 'recording':
             self.overlay.update_level(self.controller.buffer.level(), self.controller.buffer.elapsed())
@@ -277,15 +289,20 @@ class DictationPanel:
             if self.model_error:
                 self.notify(self.model_error)
                 return
-        self.controller.toggle()
+        if not self.loading:
+            self.controller.toggle()
 
     def _state_changed(self, state):
+        if state != 'recording':
+            self.held_key = None
+        for box in (self.resident_box, self.hold_box):
+            box.configure(state='normal' if state == 'idle' else 'disabled')
         if hasattr(self, 'source_box'):
             self.source_box.configure(state='readonly' if state == 'idle' else 'disabled')
         if state == 'recording':
             self._ensure_overlay()
-            self.overlay.recording(self.bound_hotkey or self.hotkey_var.get())
-            self.status_var.set('正在聆听… 再按一次 %s 结束。' % (self.bound_hotkey or self.hotkey_var.get()))
+            self.overlay.recording(self.bound_hotkey or self.hotkey_var.get(), self.hold.get())
+            self.status_var.set('松开主键结束。' if self.hold.get() else f'再按一次 {self.bound_hotkey} 结束。')
         elif state == 'transcribing':
             self._ensure_overlay()
             self.overlay.transcribing()
@@ -393,7 +410,19 @@ class DictationPanel:
         if self.model_error:
             self.model_var.set('语音输入状态：' + self.model_error)
         else:
-            self.model_var.set('语音输入模型：%s 已找到（首次使用时加载）' % MODEL_NAME)
+            if self.loading:
+                return
+            loaded = self.controller.resident and self.controller.recognizer is not None
+            self.model_var.set(f'{MODEL_NAME} · ' + ('已常驻' if loaded else '按需加载，用后释放'))
+            if self.resident.get() and not self.controller.recognizer and not self.loading:
+                self.preload_model()
+
+    def change_resident(self):
+        self.save_settings()
+        if not self.resident.get():
+            self.controller.resident = False
+            self.controller.release_model()
+        self.refresh_model()
 
     def preload_model(self):
         problems = model_issues()
@@ -402,8 +431,13 @@ class DictationPanel:
             self.refresh_model()
             self.panel.show_requirements()
             return
+        self.loading = True
+        self.controller.resident = True
+        self.resident_box.configure(state='disabled')
         self.model_var.set('语音输入模型：正在加载…')
         def done(ok, error):
+            self.loading = False
+            self.resident_box.configure(state='normal')
             if ok:
                 self.model_var.set('语音输入模型：已加载，保持常驻')
                 self.status_var.set('中英文转录模型已就绪。')
