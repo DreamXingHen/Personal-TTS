@@ -231,6 +231,7 @@ class DuplexTests(unittest.TestCase):
 
         window = LanWindow.__new__(LanWindow)
         window.duplex = host
+        window.duplex_audio = {}
         window.playback_button = Mock()
         window.status = Mock()
         with patch.object(window, '_stop_preview_playback'):
@@ -293,6 +294,28 @@ class DuplexTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '软件音源'):
                 send_live('127.0.0.1', 0, 'test', threading.Event(), playback='application')
             connect.assert_not_called()
+
+    def test_stop_leaves_socket_close_to_network_thread(self):
+        # Hold accept open so that stop() runs while Winsock is using the handle.
+        waiting = threading.Event()
+        release = threading.Event()
+        listener = Mock()
+        listener.getsockname.return_value = ('127.0.0.1', 18654)
+        def accept():
+            waiting.set()
+            release.wait(2)
+            raise TimeoutError
+        listener.accept.side_effect = accept
+        with patch('lan_duplex.socket.socket', return_value=listener):
+            host = self.session(1, listen=True)
+            try:
+                self.assertTrue(waiting.wait(2))
+                host.stop()
+                listener.close.assert_not_called()
+            finally:
+                release.set()
+                self.assertTrue(host.finished.wait(3))
+            listener.close.assert_called_once_with()
 
     def test_stop_interrupts_pending_pairing(self):
         host = self.session(1, listen=True)

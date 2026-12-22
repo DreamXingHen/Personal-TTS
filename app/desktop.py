@@ -6,7 +6,7 @@ from pathlib import Path
 import winreg
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.0'
+VERSION = '1.3.1'
 APP = 'Personal-TTS'
 IDENTITY = APP + '-' + hashlib.sha256(str(ROOT).casefold().encode()).hexdigest()[:16]
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'

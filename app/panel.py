@@ -3,6 +3,7 @@
 """Personal-TTS控制面板。"""
 import ctypes
 import desktop
+from appearance import BG, FIELD, FG, DIM, EDGE, ACCENT, configure_appearance
 import preferences
 from playback_marker import speaking
 from ctypes import wintypes
@@ -30,53 +31,9 @@ OUT_DIR = ROOT / 'out'
 VOICE_DIR = ROOT / 'voice'
 PORT = int(os.environ.get('XINGMENG_PORT', '9880'))
 BASE = 'http://127.0.0.1:%d' % PORT
-BG, SURFACE, FIELD = '#0f1220', '#181c2e', '#111525'
-FG, DIM, EDGE, ACCENT = '#e8e9f3', '#a6aec6', '#323b58', '#5459cc'
-FONT = ('Microsoft YaHei UI', 9)
+
 DUPLEX_PLAYBACK_SOURCES = ('', 'application', 'system')
 
-
-def configure_appearance(root):
-    style = ttk.Style(root)
-    style.theme_use('clam')
-    style.configure('TFrame', background=SURFACE)
-    style.configure('TLabel', background=SURFACE, foreground=FG, font=FONT)
-    style.configure('Muted.TLabel', foreground=DIM)
-    style.configure('TSeparator', background=EDGE)
-    style.configure('TNotebook', background=BG, borderwidth=0,
-                    bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE)
-    style.configure('TNotebook.Tab', font=FONT, padding=(16, 8), background=BG,
-                    foreground=DIM, borderwidth=0, bordercolor=BG, lightcolor=BG, darkcolor=BG)
-    style.map('TNotebook.Tab', background=[('selected', '#292f4b'), ('active', SURFACE)],
-              foreground=[('selected', FG), ('active', FG)],
-              padding=[('selected', [16, 8]), ('!selected', [16, 8])],
-              lightcolor=[('selected', '#292f4b'), ('!selected', BG)],
-              expand=[('selected', [0, 0, 0, 0])])
-
-    style.configure('TButton', font=FONT, width=0, padding=(11, 6), background='#252c47', foreground=FG,
-                    bordercolor=EDGE, lightcolor='#252c47', darkcolor='#252c47', relief='flat')
-    style.map('TButton', background=[('pressed', '#354063'), ('active', '#303957')],
-              foreground=[('disabled', '#7b849e')], bordercolor=[('focus', '#8289f4')])
-    style.configure('Primary.TButton', background=ACCENT, foreground='white',
-                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
-    style.map('Primary.TButton',
-              background=[('disabled', '#252c47'), ('pressed', '#4449b6'), ('active', '#666ce0')])
-    style.configure('TCheckbutton', background=SURFACE, foreground=FG, font=FONT, padding=(0, 3))
-    style.map('TCheckbutton', background=[('active', SURFACE)], foreground=[('disabled', '#888fa9')])
-    style.configure('Horizontal.TScale', background=SURFACE, troughcolor=FIELD)
-    style.configure('Horizontal.TProgressbar', background='#60d9b8', troughcolor=FIELD,
-                    bordercolor=FIELD, lightcolor='#60d9b8', darkcolor='#60d9b8')
-    for name in ('TEntry', 'TCombobox'):
-        style.configure(name, fieldbackground=FIELD, foreground=FG, background='#252c47',
-                        bordercolor=EDGE, lightcolor=FIELD, darkcolor=FIELD,
-                        arrowcolor=DIM, insertcolor=FG, padding=(8, 5))
-        style.map(name, fieldbackground=[('readonly', FIELD)], foreground=[('readonly', FG)],
-                  selectbackground=[('readonly', FIELD)], selectforeground=[('readonly', FG)],
-                  background=[('readonly', '#252c47'), ('active', '#303957')],
-                  bordercolor=[('focus', '#8289f4')])
-    for option, value in {'background': FIELD, 'foreground': FG, 'selectBackground': ACCENT,
-                          'selectForeground': 'white', 'font': FONT}.items():
-        root.option_add('*TCombobox*Listbox.' + option, value)
 
 def scan_local_voices(directory):
     found, skipped = [], []
@@ -156,12 +113,14 @@ def find_server_pid():
             return int(parts[4])
     return None
 
-def start_service():
+def start_service(voice=None):
     if get_health():
         return '服务已运行'
     if find_server_pid():
         raise RuntimeError('端口 %d 已被其他程序占用，请查看日志或检查端口。' % PORT)
     env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1', XINGMENG_PORT=str(PORT))
+    if voice and not env.get('XINGMENG_VOICE'):
+        env['XINGMENG_VOICE'] = voice
     env['PATH'] = str(BIN_DIR) + os.pathsep + env.get('PATH', '')
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOG_DIR / ('panel-model%s.log' % component_suffix('panel')), 'wb') as logf:
@@ -207,8 +166,12 @@ class Panel:
     def __init__(self, root):
         self.root = root
         self.tray = self.bridge = None
+        self.tray_timer = self.health_timer = self.lan_start_timer = None
         self.general_path = OUT_DIR / 'panel_settings.json'
-        self.minimized = tk.BooleanVar(value=preferences.load(self.general_path).get('minimized') is True)
+        saved_panel = preferences.load(self.general_path)
+        self.minimized = tk.BooleanVar(value=saved_panel.get('minimized') is True)
+        self.auto_tts = tk.BooleanVar(value=saved_panel.get('auto_tts') is True)
+        self.pending_tts = self.auto_tts.get()
         self.startup = tk.BooleanVar(value=desktop.startup_enabled())
         self.busy = False
         self.ready = False
@@ -229,20 +192,40 @@ class Panel:
         scale = max(1., float(root.tk.call('tk', 'scaling')) * .75)
         width = min(root.winfo_screenwidth() - 32, max(710, round(520 * scale)))
         height = min(root.winfo_screenheight() - 100, round(550 + 270 * (scale - 1)))
-        root.geometry(f'{min(root.winfo_screenwidth() - 32, max(840, width))}x{max(580, height)}')
+        saved_width, saved_height = saved_panel.get('width'), saved_panel.get('height')
+        width_limit = max(width, root.winfo_screenwidth() - 32)
+        height_limit = max(height, root.winfo_screenheight() - 80)
+        w = saved_width if type(saved_width) is int else max(840, width)
+        h = saved_height if type(saved_height) is int else max(580, height)
+        root.geometry(f'{min(width_limit, max(width, w))}x{min(height_limit, max(height, h))}')
         root.minsize(width, height)
         configure_appearance(root)
+
+        assets = ROOT / 'assets'
+        try:
+            self.mark = tk.PhotoImage(master=root, file=str(assets / 'mark.png'))
+        except tk.TclError:
+            self.mark = None
+        if self.mark:
+            root.iconphoto(True, self.mark)
+            root.iconphoto(False, self.mark)
 
         header = tk.Frame(root, bg=BG)
         header.pack(fill='x', padx=20, pady=(14, 9))
         self.back_button = self.button(header, '← 返回', self.show_main)
+        if self.mark:
+            tk.Label(header, image=self.mark, bg=BG, bd=0).pack(side='left', padx=(0, 9))
         self.title_label = tk.Label(header, text='Personal-TTS', bg=BG, fg=FG,
                                     font=('Microsoft YaHei UI', 16, 'bold'))
         self.title_label.pack(side='left')
         self.settings_button = self.button(header, '设置', self.show_settings)
-        self.settings_button.pack(side='right')
-        self.button(header, '收至托盘', self.hide).pack(side='right')
+        self.tray_button = self.button(header, '收至托盘', self.hide)
+        self.tray_button.pack(side='right', padx=(0, 6))
         self.button(header, '环境与模型', self.show_requirements).pack(side='right', padx=6)
+
+        for widget in header.winfo_children():
+            if isinstance(widget, ttk.Button):
+                widget.configure(style='Header.TButton')
 
         body = tk.Frame(root, bg=BG)
         body.pack(fill='both', expand=True, padx=20, pady=(0, 16))
@@ -265,12 +248,19 @@ class Panel:
         general = ttk.Frame(self.settings, padding=18)
         self.settings.add(general, text='通用与关于')
         ttk.Label(general, text=f'Personal-TTS  {desktop.VERSION}   ·   Apache-2.0').pack(anchor='w', pady=10)
-        for label, var in [('登录 Windows 时启动', self.startup), ('启动后收至托盘', self.minimized)]:
-            ttk.Checkbutton(general, text=label, variable=var, command=self.save_general).pack(anchor='w', pady=6)
-        ttk.Label(general, text='托盘图标可重新打开面板。关闭窗口退出面板，独立合成服务仍可使用。').pack(anchor='w', pady=10)
-        self.button(general, '恢复默认设置', self.reset_preferences).pack(anchor='w')
         import lan_audio
         self.lan = lan_audio.LanWindow(lan_settings, OUT_DIR)
+        for label, var in (
+            ('登录 Windows 时启动', self.startup),
+            ('启动后收至托盘', self.minimized),
+            ('打开面板时自动启动 TTS 模型', self.auto_tts),
+            ('打开面板时自动启动局域网通讯', self.lan.auto_lan),
+        ):
+            ttk.Checkbutton(general, text=label, variable=var, command=self.save_general).pack(anchor='w', pady=5)
+        ttk.Label(general, text='自动通讯使用上次的模式和音源，可能发送麦克风或软件声音。仅在可信局域网开启。'
+                  '\n配对码明文保存在 out/lan_settings.json，请勿分享该文件。关闭面板不停止独立合成服务。',
+                  wraplength=620, style='Muted.TLabel').pack(anchor='w', pady=10)
+        self.button(general, '恢复默认设置', self.reset_preferences).pack(anchor='w')
 
         row = ttk.Frame(voice_settings)
         row.pack(fill='x', pady=(0, 14))
@@ -278,7 +268,8 @@ class Panel:
         self.voice = ttk.Combobox(row, state='readonly', width=19, values=self.offline_voices)
         self.voice.pack(side='left', padx=(10, 6))
         if self.offline_voices:
-            self.voice.current(0)
+            voice = saved_panel.get('voice')
+            self.voice.set(voice if voice in self.offline_voices else self.offline_voices[0])
         for label, fn in [('切换音色', self.switch_voice), ('刷新音色', self.refresh_voices),
                           ('音色目录', lambda: self.open_dir(VOICE_DIR))]:
             self.button(row, label, fn).pack(side='left', padx=3)
@@ -286,7 +277,7 @@ class Panel:
         row.pack(fill='x', pady=(0, 14))
         ttk.Label(row, text='合成方式').pack(side='left')
         self.synthesis_mode = ttk.Combobox(row, state='readonly', values=['流式', '整句'], width=8)
-        self.synthesis_mode.current(0)
+        self.synthesis_mode.current(preferences.index(saved_panel.get("synthesis"), 2))
         self.synthesis_mode.pack(side='left', padx=(10, 6))
         for label, fn in [('保存 WAV', self.save_audio), ('输出目录', lambda: self.open_dir(OUT_DIR)),
                           ('日志目录', lambda: self.open_dir(LOG_DIR))]:
@@ -294,30 +285,35 @@ class Panel:
 
         self.details = ttk.Label(voice_settings, foreground=DIM, justify='left')
         self.details.pack(fill='x', pady=(6, 0))
-        self.status = ttk.Label(tts, text='检测中…', style='Muted.TLabel', wraplength=520)
+        self.status = ttk.Label(tts, text='检测中…', style='Banner.TLabel', wraplength=550)
         self.status.pack(fill='x', pady=(0, 12))
-        ttk.Label(tts, text='输入文字').pack(anchor='w', pady=(0, 6))
+        editor = ttk.Frame(tts)
+        editor.pack(fill='x', pady=(0, 8))
+        ttk.Label(editor, text='输入文字', style='Section.TLabel').pack(side='left')
+        self.counter = ttk.Label(editor, text='0 字', style='Muted.TLabel')
+        self.counter.pack(side='right')
         self.text = tk.Text(tts, width=1, height=6, font=('Microsoft YaHei UI', 11), bg=FIELD,
                             fg=FG, insertbackground=FG, relief='flat', wrap='word',
-                            selectbackground=ACCENT, padx=12, pady=9,
-                            highlightthickness=1, highlightbackground=EDGE, highlightcolor='#8289f4')
+                            selectbackground=ACCENT, selectforeground=BG, padx=12, pady=9,
+                            highlightthickness=1, highlightbackground=EDGE, highlightcolor=ACCENT, spacing3=4)
+        self.text.bind('<<Modified>>', self.update_counter)
         self.text.pack(fill='both', expand=True)
         row = ttk.Frame(tts)
         row.pack(fill='x', pady=(14, 0))
         self.play_mode = ttk.Combobox(row, state='readonly', values=['本机播放', '局域网播放', '互连 · 远端', '互连 · 两端'], width=16)
-        self.play_mode.current(0)
+        self.play_mode.current(preferences.index(saved_panel.get("play_mode"), 4))
         self.play_mode.pack(side='left')
         self.play_button = self.button(row, '播放', self.play_audio, primary=True)
+        self.play_button.configure(width=9)
         self.play_button.pack(side='right')
         self.service_button = self.button(row, '启动服务', self.toggle_service)
         self.service_button.pack(side='right', padx=(0, 8))
 
         row = ttk.Frame(lan)
         row.pack(fill='x')
-        ttk.Label(row, text='通讯模式').pack(side='left')
+        ttk.Label(row, text='通讯模式', style='Section.TLabel').pack(side='left')
         self.communication_mode = ttk.Combobox(row, state='readonly', values=['接收', '发送', '实时互连'], width=13)
-        saved = self.lan.duplex_audio
-        self.communication_mode.current(next((i for i in (1, 2) if saved.get('mode') == i), 0))
+        self.communication_mode.current(self.lan.mode)
         self.communication_mode.pack(side='left', padx=(10, 0))
         self.communication_stop = self.button(row, '暂停', self.stop_communication)
         self.communication_stop.pack(side='right')
@@ -325,8 +321,8 @@ class Panel:
         self.communication_start.pack(side='right', padx=(0, 8))
         row = ttk.Frame(lan)
         row.pack(fill='x', pady=(8, 0))
-        self.split = tk.BooleanVar(value=saved.get('split') is True)
-        self.retry = tk.BooleanVar(value=saved.get('retry') is True)
+        self.split = tk.BooleanVar()
+        self.retry = tk.BooleanVar()
         self.split_check = ttk.Checkbutton(row, text='双端分轨 · 语音与播放声', variable=self.split, command=self.update_duplex_options)
         self.split_check.pack(side='left')
         self.retry_check = ttk.Checkbutton(row, text='互连断线重连', variable=self.retry)
@@ -344,8 +340,6 @@ class Panel:
             meter = ttk.Progressbar(row, maximum=32768, length=100)
             meter.pack(side='left', padx=6)
             self.meters.append(meter)
-            gain = saved.get('gain' + str(index), 100)
-            self.lan.mixer.gains[index] = gain if type(gain) is int and 0 <= gain <= 150 else 100
             label = ttk.Label(row, width=5, text=f'{self.lan.mixer.gains[index]}%')
             label.pack(side='right')
             def adjust(value, i=index, target=label):
@@ -370,7 +364,11 @@ class Panel:
         self.lan.can_rescan = lambda: not self.busy and self.dictation.controller.state == 'idle'
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.update_service_controls()
+        self.main_tabs.select(preferences.index(saved_panel.get('tab'), len(self.main_tabs.tabs())))
+        self.settings.select(preferences.index(saved_panel.get('settings_tab'), len(self.settings.tabs())))
         self.show_main()
+        if self.lan.auto_lan.get():
+            self.lan_start_timer = self.root.after_idle(self.auto_start_lan)
         self.refresh()
 
     def attach_desktop(self, instance):
@@ -393,7 +391,7 @@ class Panel:
             if self.tray and self.tray.changed and self.lan.ready_for_devices():
                 self.tray.changed = False
                 self.lan.load_devices()
-            self.root.after(600, poll)
+            self.tray_timer = self.root.after(600, poll)
         poll()
 
     def hide(self):
@@ -402,10 +400,61 @@ class Panel:
         else:
             self.root.iconify()
 
+    def auto_start_lan(self):
+        self.lan_start_timer = None
+        if not self.lan.auto_lan.get():
+            return
+        if not self.lan.secret.get():
+            self.lan.status.set('未自动启动，请先在当前模式的通讯设置中填写配对码。')
+            return
+        if self.lan.mode in (1, 2) and self.duplex_playback.current() == 1:
+            if ' [PID ' in self.duplex_app.get():
+                if not self.refresh_duplex_apps():
+                    return
+            if not self.duplex_app.get():
+                self.lan.status.set('未自动启动，请重新确认要发送的软件实例。')
+                return
+        self.start_communication()
+
+    def remember_mode(self):
+        self.lan.remember_mode(
+            role=self.duplex_role.current(), split=self.split.get(), retry=self.retry.get(),
+            microphone=self.duplex_mic.get(),
+            playback=DUPLEX_PLAYBACK_SOURCES[self.duplex_playback.current()],
+            application=self.duplex_app.get() or self.lan.duplex_audio.get('application', ''),
+            **{'gain' + str(i): value for i, value in enumerate(self.lan.mixer.gains)},
+        )
+
+    def restore_mode(self):
+        profile = self.lan.duplex_audio
+        self.duplex_role.current(preferences.index(profile.get('role'), 2))
+        self.split.set(profile.get('split') is True)
+        self.retry.set(profile.get('retry') is True)
+        self.duplex_mic.set(profile.get('microphone') is not False)
+        source = profile.get('playback')
+        self.duplex_playback.current(DUPLEX_PLAYBACK_SOURCES.index(source)
+                                     if source in DUPLEX_PLAYBACK_SOURCES else 0)
+        application = profile.get('application', '')
+        self.duplex_app.set(application if isinstance(application, str) else '')
+        for i, scale in enumerate(self.level_controls):
+            gain = profile.get('gain' + str(i))
+            scale.set(gain if type(gain) is int and 0 <= gain <= 150 else 100)
+
+    def save_preferences(self):
+        self.remember_mode()
+        self.lan.save_settings()
+        data = dict(minimized=self.minimized.get(), auto_tts=self.auto_tts.get(),
+                    voice=self.voice.get(), synthesis=self.synthesis_mode.current(),
+                    play_mode=self.play_mode.current(), tab=self.main_tabs.index('current'),
+                    settings_tab=self.settings.index('current'))
+        if self.root.winfo_width() > 1:
+            data.update(width=self.root.winfo_width(), height=self.root.winfo_height())
+        preferences.save(self.general_path, data)
+
     def save_general(self):
         try:
             desktop.set_startup(self.startup.get())
-            preferences.save(self.general_path, {'minimized': self.minimized.get()})
+            self.save_preferences()
         except OSError as error:
             self.startup.set(desktop.startup_enabled())
             messagebox.showerror('设置保存失败', str(error), parent=self.root)
@@ -417,24 +466,23 @@ class Panel:
                 or d.loading or d.controller.state != 'idle'):
             messagebox.showinfo('恢复默认设置', '请先结束通讯、播放或语音输入。', parent=self.root)
             return
-        if not messagebox.askyesno('恢复默认设置', '重置启动、通讯与语音输入偏好？保留模型、音色和文件。', parent=self.root):
+        if not messagebox.askyesno('恢复默认设置', '重置偏好并清除所有模式的配对码？保留模型、音色和文件。', parent=self.root):
             return
         self.startup.set(False)
         self.minimized.set(False)
-        self.save_general()
-        self.lan.host.set('')
-        self.lan.secret.set('')
-        self.lan.port.set('18654')
-        self.lan.duplex_audio = {}
-        for box in (self.communication_mode, self.duplex_role, self.duplex_playback,
-                    self.play_mode, self.synthesis_mode, self.lan.input, self.lan.output):
-            if box['values']:
-                box.current(0)
-        self.duplex_app.set('')
-        self.duplex_mic.set(True)
-        self.split.set(False)
-        self.retry.set(False)
-        self.reset_levels()
+        self.auto_tts.set(False)
+        self.pending_tts = False
+        self.lan.auto_lan.set(False)
+        self.lan.profiles = {0: {}}
+        self.lan.select_mode(0)
+        self.main_tabs.select(0)
+        if self.voice['values']:
+            self.voice.current(0)
+        self.communication_mode.current(0)
+        self.lan.restore_devices()
+        self.restore_mode()
+        self.play_mode.current(0)
+        self.synthesis_mode.current(0)
         self.update_duplex_options()
         d.hold.set(False)
         d.resident.set(False)
@@ -442,6 +490,7 @@ class Panel:
         d.source_box.current(0)
         d.apply_hotkey(DEFAULT_HOTKEY)
         d.change_source()
+        self.save_general()
 
     def reset_levels(self):
         for control in self.level_controls:
@@ -450,7 +499,7 @@ class Panel:
     def refresh_meters(self):
         for meter, (peak, stamp) in zip(self.meters, self.lan.mixer.peaks):
             meter['value'] = peak if time.monotonic() - stamp < .25 else 0
-        self.lan.window.after(100, self.refresh_meters)
+        self.meter_timer = self.root.after(100, self.refresh_meters)
 
     def build_duplex_options(self, parent):
         self.duplex_options = ttk.Frame(parent)
@@ -459,7 +508,6 @@ class Panel:
         row.pack(fill='x', pady=(0, 8))
         ttk.Label(row, text='配对方式').pack(side='left', padx=(0, 8))
         self.duplex_role = ttk.Combobox(row, values=['等待对方', '连接对方'], state='readonly', width=12)
-        self.duplex_role.current(1 if self.lan.duplex_audio.get('role') == 1 else 0)
         self.duplex_role.pack(side='left')
         self.duplex_role.bind('<<ComboboxSelected>>', lambda _: self.update_duplex_options())
         self.duplex_role_hint = ttk.Label(self.pairing_options, foreground=DIM, wraplength=520)
@@ -468,7 +516,7 @@ class Panel:
         row = ttk.Frame(self.duplex_options)
         self.microphone_row = row
         row.pack(fill='x', pady=(0, 8))
-        self.duplex_mic = tk.BooleanVar(value=self.lan.duplex_audio.get('microphone') is not False)
+        self.duplex_mic = tk.BooleanVar()
         self.duplex_mic_check = ttk.Checkbutton(row, text='发送麦克风', variable=self.duplex_mic,
                                                command=self.update_duplex_options)
         self.duplex_mic_check.pack(side='left')
@@ -480,16 +528,10 @@ class Panel:
         ttk.Label(row, text='发送播放声音').pack(side='left', padx=(0, 8))
         self.duplex_playback = ttk.Combobox(row, values=['关闭', '指定软件', '所有软件播放'],
                                            state='readonly', width=15)
-        saved_source = self.lan.duplex_audio.get('playback')
-        self.duplex_playback.current(DUPLEX_PLAYBACK_SOURCES.index(saved_source)
-                                     if saved_source in DUPLEX_PLAYBACK_SOURCES else 0)
         self.duplex_playback.pack(side='left')
         self.duplex_playback.bind('<<ComboboxSelected>>', self.change_duplex_playback)
         self.duplex_app_row = ttk.Frame(self.duplex_options)
         self.duplex_app = ttk.Combobox(self.duplex_app_row, state='readonly', width=20)
-        saved_application = self.lan.duplex_audio.get('application')
-        if isinstance(saved_application, str):
-            self.duplex_app.set(saved_application)
         self.duplex_app.pack(side='left', fill='x', expand=True, padx=(0, 8))
         self.duplex_refresh = self.button(self.duplex_app_row, '刷新软件', self.refresh_duplex_apps)
         self.duplex_refresh.pack(side='left')
@@ -497,6 +539,7 @@ class Panel:
         self.duplex_audio_hint = ttk.Label(self.duplex_options, foreground=DIM, wraplength=520)
         self.duplex_audio_hint.pack(anchor='w')
         self.communication_mode.bind('<<ComboboxSelected>>', self.change_duplex_playback)
+        self.restore_mode()
         self.update_duplex_options()
 
     def update_duplex_options(self):
@@ -510,6 +553,10 @@ class Panel:
         elif self.bridge and not self.lan.duplex:
             self.close_bridge()
         mode = self.communication_mode.current()
+        if mode != self.lan.mode:
+            self.remember_mode()
+            self.lan.switch_mode(mode)
+            self.restore_mode()
         active = self.lan.duplex or self.lan.live_stop
         if mode in (1, 2):
             self.duplex_options.pack(fill='x', before=self.communication_separator, pady=(14, 0))
@@ -576,13 +623,19 @@ class Panel:
             previous = self.duplex_app.get() or self.lan.duplex_audio.get('application', '')
             self.duplex_app['values'] = applications
             self.lan.duplex_audio['application'] = previous
-            self.duplex_app.set(previous if previous in applications else '')
+            # Name-based sources can wait for the application to open.
+            stale_pid = ' [PID ' in previous and previous not in applications
+            self.duplex_app.set('' if stale_pid else previous)
             if not applications:
                 self.lan.status.set('未找到正在运行的软件音源')
+            elif stale_pid:
+                self.lan.status.set('上次选中的软件实例已变化，请重新选择')
             elif previous and previous not in applications:
-                self.lan.status.set('上次选中的软件音源已变化，请重新选择')
+                self.lan.status.set('已保留上次的软件音源，等待该软件运行')
+            return True
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             self.lan.status.set(f'音源列表读取失败：{error}')
+            return False
 
     def toggle_duplex_mute(self):
         if (self.lan.duplex or self.lan.live_stop) and self.duplex_mic.get():
@@ -591,6 +644,7 @@ class Panel:
                 muted.clear()
             else:
                 muted.set()
+            self.lan.duplex_audio['mic_muted'] = muted.is_set()
             self.update_duplex_options()
 
     def show_settings(self):
@@ -605,9 +659,15 @@ class Panel:
         self.settings.grid_remove()
         self.back_button.pack_forget()
         self.title_label.configure(text='Personal-TTS')
-        self.settings_button.pack(side='right')
+        self.settings_button.pack(side='right', before=self.tray_button)
         self.main_tabs.grid(sticky='nsew')
         self.settings_button.focus_set()
+
+    def update_counter(self, event):
+        if self.text.edit_modified():
+            length = self.text.count('1.0', 'end-1c', 'chars')
+            self.counter.configure(text=f'{length[0] if length else 0} 字')
+            self.text.edit_modified(False)
 
     def toggle_service(self):
         if self.service_online:
@@ -623,6 +683,7 @@ class Panel:
         self.play_button.configure(state='normal' if self.ready and available else 'disabled')
 
     def start_communication(self):
+        self.remember_mode()
         self.lan.split, self.lan.retry = self.split.get(), self.retry.get()
         mode = self.communication_mode.current()
         if self.lan.receiver or self.lan.live_stop or self.lan.duplex:
@@ -656,7 +717,7 @@ class Panel:
         return ttk.Button(parent, text=text, command=invoke,
                           style='Primary.TButton' if primary else 'TButton')
 
-    def async_call(self, fn, done=None):
+    def async_call(self, fn, done=None, *, quiet=False):
         if self.busy or self.awaiting_health:
             return
         self.busy = True
@@ -679,7 +740,8 @@ class Panel:
                 if error:
                     self.last_error = error
                     self.status.config(text='操作失败：' + error)
-                    messagebox.showerror('Personal-TTS', error)
+                    if not quiet:
+                        messagebox.showerror('Personal-TTS', error)
                 elif done:
                     done(result)
             try:
@@ -705,18 +767,22 @@ class Panel:
                 pass
         threading.Thread(target=work, daemon=True).start()
         if schedule:
-            self.root.after(3000, self.refresh)
+            self.health_timer = self.root.after(3000, self.refresh)
 
     def apply(self, info):
         self.awaiting_health = False
         self.service_online = bool(info)
         self.ready = bool(info and info.get('ready'))
         self.update_service_controls()
+        if self.pending_tts:
+            self.pending_tts = False
+            if self.auto_tts.get() and not self.service_online:
+                self.do_start(automatic=True)
         if not self.ready:
             self.update_voice_options(self.offline_voices)
             if not self.busy:
                 status = '服务已连接，模型准备中' if self.service_online else '语音服务已停止'
-                self.status.config(text=('启动或操作失败：' + self.last_error) if self.last_error else status)
+                self.status.config(text=self.last_error or status)
             missing = issues()
             state = '；'.join('缺少合成环境' if ('依赖' in msg or '虚拟环境' in msg) else
                              '缺少 Qwen3-TTS 模型' if '模型' in msg else '缺少合成引擎' for msg in missing)
@@ -756,17 +822,19 @@ class Panel:
                 window.cancel()
             self.root.after(150, self.close)
             return
+        try:
+            self.save_preferences()
+        except OSError as exc:
+            if not messagebox.askyesno('设置保存失败', f'{exc}\n仍然退出吗？', parent=self.root):
+                return
+        for timer in (self.tray_timer, self.health_timer, self.lan_start_timer, self.meter_timer):
+            if timer:
+                self.root.after_cancel(timer)
         if self.tray:
             self.tray.close()
         self.dictation.close()
         if self.requirements_window is not None:
             self.requirements_window.close_now()
-        self.lan.duplex_audio = {**self.lan.duplex_audio, 'mode': self.communication_mode.current(), 'role': self.duplex_role.current(),
-                                 'split': self.split.get(), 'retry': self.retry.get(),
-                                 **{'gain' + str(i): n for i, n in enumerate(self.lan.mixer.gains)},
-                                 'microphone': self.duplex_mic.get(),
-                                 'playback': DUPLEX_PLAYBACK_SOURCES[self.duplex_playback.current()],
-                                 'application': self.duplex_app.get() or self.lan.duplex_audio.get('application', '')}
         self.lan.close()
         self.close_bridge()
         self.root.destroy()
@@ -780,21 +848,28 @@ class Panel:
             return
         self.requirements_window = EnvironmentWindow(self)
 
-    def do_start(self):
+    def do_start(self, automatic=False):
         self.offline_voices, self.skipped_voices = scan_local_voices(VOICE_DIR)
         self.update_voice_options(self.offline_voices)
         if not self.offline_voices:
+            if automatic:
+                self.last_error = '自动启动已跳过，请先添加参考音色和同名 TXT。'
+                return
             self.status.config(text='请先在音色目录添加 WAV 和同名的 UTF-8 原文 TXT。局域网通讯可直接使用。')
             if messagebox.askyesno('添加音色', '尚无可用音色。请放入自己的 WAV 和同名 TXT 原文，再点「刷新音色」。现在打开音色目录吗？', parent=self.root):
                 self.open_dir(VOICE_DIR)
             return
         missing = issues()
         if missing:
+            if automatic:
+                self.last_error = '自动启动已跳过，请检查「环境与模型」。'
+                return
             self.status.config(text='请查看「环境与模型」。局域网通讯可独立使用。')
             self.show_requirements()
             return
         self.status.config(text='正在启动并加载模型…')
-        self.async_call(start_service, lambda msg: self.status.config(text=msg))
+        voice = self.voice.get()
+        self.async_call(lambda: start_service(voice), lambda msg: self.status.config(text=msg), quiet=automatic)
 
     def do_stop(self):
         if messagebox.askyesno('Personal-TTS', '停止服务？正在进行的合成会中断；之后 MCP 调用可能自动启动服务。'):

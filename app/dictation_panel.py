@@ -2,6 +2,7 @@
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import preferences
+from appearance import SURFACE, FG, DIM, ACCENT
 from windows_input import main_key_down
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -17,12 +18,12 @@ class HotkeyCaptureDialog(tk.Toplevel):
     def __init__(self, parent):
         super().__init__(parent)
         self.title('录制快捷键')
-        self.configure(bg='#181c2e')
+        self.configure(bg=SURFACE)
         self.resizable(False, False)
         self.transient(parent)
         self.result = None
         self.note = tk.StringVar(value='请按下 Ctrl / Alt / Shift 加一个按键。Esc 取消。')
-        tk.Label(self, textvariable=self.note, bg='#181c2e', fg='#e8e9f3',
+        tk.Label(self, textvariable=self.note, bg=SURFACE, fg=FG,
                  font=('Microsoft YaHei UI', 10), padx=24, pady=22).pack()
         self.bind('<KeyPress>', self.capture)
         self.protocol('WM_DELETE_WINDOW', self.destroy)
@@ -76,21 +77,21 @@ class DictationOverlay:
         self.window.withdraw()
         self.window.overrideredirect(True)
         self.window.attributes('-topmost', True)
-        self.window.configure(bg='#5459cc')
-        frame = tk.Frame(self.window, bg='#181c2e', padx=14, pady=10,
-                         highlightbackground='#5459cc', highlightthickness=1)
+        self.window.configure(bg=ACCENT)
+        frame = tk.Frame(self.window, bg=SURFACE, padx=14, pady=10,
+                         highlightbackground=ACCENT, highlightthickness=1)
         frame.pack(fill='both', expand=True, padx=1, pady=1)
-        top = tk.Frame(frame, bg='#181c2e')
+        top = tk.Frame(frame, bg=SURFACE)
         top.pack(fill='x')
-        self.title = tk.Label(top, bg='#181c2e', fg='#e8e9f3', font=('Microsoft YaHei UI', 10, 'bold'))
+        self.title = tk.Label(top, bg=SURFACE, fg=FG, font=('Microsoft YaHei UI', 10, 'bold'))
         self.title.pack(side='left')
-        self.timer = tk.Label(top, bg='#181c2e', fg='#a6aec6', font=('Consolas', 9))
+        self.timer = tk.Label(top, bg=SURFACE, fg=DIM, font=('Consolas', 9))
         self.timer.pack(side='right')
         self.meter = ttk.Progressbar(frame, maximum=32768, length=250)
         self.meter.pack(fill='x', pady=(8, 5))
-        bottom = tk.Frame(frame, bg='#181c2e')
+        bottom = tk.Frame(frame, bg=SURFACE)
         bottom.pack(fill='x')
-        self.hint = tk.Label(bottom, text=('松开 %s 结束' if hold else '再按 %s 结束') % hotkey, bg='#181c2e', fg='#a6aec6',
+        self.hint = tk.Label(bottom, text=('松开 %s 结束' if hold else '再按 %s 结束') % hotkey, bg=SURFACE, fg=DIM,
                              font=('Microsoft YaHei UI', 8))
         self.hint.pack(side='left')
         if on_cancel:
@@ -200,7 +201,7 @@ class DictationPanel:
 
     def _build(self, parent):
         ttk.Label(parent, text='全局语音输入', font=('Microsoft YaHei UI', 12, 'bold')).pack(anchor='w')
-        ttk.Label(parent, text='选中文本框后按快捷键。默认再按一次结束，也可以选择按住说话。',
+        ttk.Label(parent, text='本机和远端麦克风都在本机转录。选中文本框后按快捷键，再按一次结束或选择按住说话。',
                   style='Muted.TLabel', wraplength=580).pack(anchor='w', pady=(3, 12))
         row = ttk.Frame(parent)
         row.pack(fill='x', pady=(0, 9))
@@ -229,9 +230,9 @@ class DictationPanel:
         self.panel.button(row, '打开模型目录', lambda: self.panel.open_dir(MODEL_DIR.parent)).pack(side='left')
         ttk.Separator(parent).pack(fill='x', pady=(0, 10))
         ttk.Label(parent, textvariable=self.status_var, wraplength=580,
-                  foreground='#e8e9f3').pack(anchor='w')
+                  foreground=FG).pack(anchor='w')
         ttk.Label(parent, text=(
-            '本机来源使用「设置 → 通讯设置」中选择的麦克风。远端来源读取实时互连的远端麦克风分轨，'
+            '本机麦克风可在「设置 → 通讯设置」中选择。\n远端麦克风'
             '需要先启动「实时互连」或「接收」并勾选「双端分轨」。\n'
             '管理员窗口和安全控件可能阻止自动输入，此时文字会复制到剪贴板，可手动粘贴。'),
             style='Muted.TLabel', wraplength=580, justify='left').pack(anchor='w', pady=(14, 0))

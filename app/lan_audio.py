@@ -338,6 +338,7 @@ class LanWindow:
         self.window = parent
         self.receiver = None
         self.live_stop = None
+        self.poll_timer = None
         self.live_mic_muted = threading.Event()
         self.duplex = None
         self.status = tk.StringVar(value='接收已关闭')
@@ -347,12 +348,11 @@ class LanWindow:
         self.mixer = Mixer()
         self.split = False
         self.retry = False
-        self.duplex_audio = {}
-        saved = preferences.load(self.out_dir / 'lan_settings.json')
-        self.host.set(str(saved.get('host', '')))
-        self.port.set(str(saved.get('port', PORT)))
-        if isinstance(saved.get('duplex_audio'), dict):
-            self.duplex_audio = saved['duplex_audio']
+        self.settings_path = self.out_dir / 'lan_settings.json'
+        self.mode, self.profiles, auto = preferences.load_modes(self.settings_path)
+        self.auto_lan = tk.BooleanVar(value=auto)
+        self.mode_label = tk.StringVar()
+        self.select_mode(self.mode)
         self.draining = []
         self.can_rescan = lambda: False
         frame = ttk.Frame(self.window, padding=18)
@@ -370,7 +370,7 @@ class LanWindow:
         ttk.Entry(frame, textvariable=self.port, width=8).grid(row=1, column=3, sticky='w')
         ttk.Label(frame, text='配对码').grid(row=2, column=0, sticky='w', pady=6)
         ttk.Entry(frame, textvariable=self.secret, show='*', width=20).grid(row=2, column=1, sticky='w')
-        ttk.Label(frame, text='两台电脑填写相同配对码').grid(row=2, column=2, columnspan=2, sticky='w')
+        ttk.Label(frame, textvariable=self.mode_label).grid(row=2, column=2, columnspan=2, sticky='w')
         ttk.Label(frame, text='麦克风').grid(row=3, column=0, sticky='w', pady=4)
         self.input = ttk.Combobox(frame, state='readonly', width=45); self.input.grid(row=3, column=1, columnspan=3, sticky='w', pady=4)
         ttk.Label(frame, text='扬声器').grid(row=4, column=0, sticky='w', pady=4)
@@ -386,12 +386,43 @@ class LanWindow:
         self.playback_button = ttk.Button(row, text='停止播放', command=self.toggle_playback)
         self.playback_button.pack(side='left', padx=3)
         ttk.Label(frame, textvariable=self.status, wraplength=540).grid(row=7, column=0, columnspan=4, sticky='w', pady=(7, 5))
-        ttk.Label(frame, text='两端使用相同的端口和配对码。「发送试听」使用最近一次整句合成。\n音频传输未加密，仅在可信局域网使用。', style='Muted.TLabel',
+        ttk.Label(frame, text='配对码按模式明文保存在本机，清空后退出可忘记该码。两端端口和配对码须一致。\n音频传输未加密，仅在可信局域网使用。', style='Muted.TLabel',
                   wraplength=540).grid(row=8, column=0, columnspan=4, sticky='w')
+
+    def select_mode(self, mode):
+        self.mode = mode
+        self.duplex_audio = profile = self.profiles[mode]
+        self.host.set(str(profile.get('host', '')))
+        self.port.set(str(profile.get('port', PORT)))
+        self.secret.set(profile.get('pairing_code', ''))
+        label = ('接收', '发送', '实时互连')[mode]
+        self.mode_label.set(f'{label} · 当前模式单独保存')
+
+    def remember_mode(self, **options):
+        profile = self.duplex_audio
+        profile.update(options, host=self.host.get().strip(), port=self.port.get(), pairing_code=self.secret.get(),
+                       local_ip=self.local_ip.get())
+        for key, box in (('input', self.input), ('output', self.output)):
+            if box.current() >= 0:
+                profile[key] = box.get()
+
+    def switch_mode(self, mode):
+        if mode not in self.profiles:
+            keys = ('host', 'port', 'pairing_code', 'input', 'output', 'local_ip')
+            self.profiles[mode] = {k: self.duplex_audio[k] for k in keys if k in self.duplex_audio}
+        self.select_mode(mode)
+        local = self.duplex_audio.get('local_ip')
+        if local and local in self.local_ip['values']:
+            self.local_ip.set(local)
+        self.restore_devices()
+        self.status.set('已切换通讯设置 · 尚未启动')
+
+    def save_settings(self):
+        preferences.save_modes(self.settings_path, self.mode, self.profiles, self.auto_lan.get())
 
     def refresh_local_ip(self):
         addresses = local_addresses()
-        previous = self.local_ip.get()
+        previous = self.local_ip.get() or self.duplex_audio.get('local_ip', '')
         self.local_ip['values'] = addresses
         self.local_ip.set(previous if previous in addresses else (addresses[0] if addresses else '未检测到 IPv4'))
 
@@ -423,23 +454,26 @@ class LanWindow:
             devices = sd.query_devices()
             self.inputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_input_channels'] > 0]
             self.outputs = [(i, d['name']) for i, d in enumerate(devices) if d['max_output_channels'] > 0]
-            for box, items in [(self.input, self.inputs), (self.output, self.outputs)]:
-                key = 'input' if box is self.input else 'output'
-                selected = box.get()
-                if not selected or selected == '请重新选择设备':
-                    selected = self.duplex_audio.get(key, '')
-                box['values'] = ['系统默认'] + ['%d: %s' % item for item in items]
-                if selected in box['values']:
-                    box.set(selected)
+            self.restore_devices(refresh=True)
+        except Exception as exc:
+            self.set_status('音频设备不可用：%s' % exc)
+
+    def restore_devices(self, refresh=False):
+        for key, box, items in (('input', self.input, self.inputs), ('output', self.output, self.outputs)):
+            selected = box.get() if refresh and box.current() >= 0 else self.duplex_audio.get(key, '')
+            box['values'] = ['系统默认'] + ['%d: %s' % item for item in items]
+            if selected in box['values']:
+                box.set(selected)
+            elif not selected:
+                box.current(0)
+            else:
+                name = str(selected).partition(': ')[2]
+                matches = [n for n, item in enumerate(items, 1) if item[1] == name]
+                if len(matches) == 1:
+                    box.current(matches[0])
                 else:
-                    name = str(selected).partition(': ')[2]
-                    matches = [n for n, item in enumerate(items, 1) if item[1] == name]
-                    if name and len(matches) != 1:
-                        self.duplex_audio[key] = selected
-                        box.set('请重新选择设备')
-                    else:
-                        box.current(matches[0] if matches else 0)
-        except Exception as exc: self.set_status('音频设备不可用：%s' % exc)
+                    self.duplex_audio[key] = selected
+                    box.set('请重新选择设备')
 
     def selected_device(self, box, devices):
         index = box.current()
@@ -484,6 +518,7 @@ class LanWindow:
     def toggle_playback(self):
         if self.duplex and self.duplex.receive_muted.is_set():
             self.duplex.receive_muted.clear()
+            self.duplex_audio['receive_muted'] = False
             self.playback_button.configure(text='停止播放')
             self.status.set('已恢复播放对方的声音')
         else:
@@ -492,6 +527,7 @@ class LanWindow:
     def stop_playback(self):
         if self.duplex:
             self.duplex.receive_muted.set()
+            self.duplex_audio['receive_muted'] = True
             self.playback_button.configure(text='恢复播放')
             self.status.set('已停止本地监听 · 互连和远端语音输入继续')
         elif self.receiver:
@@ -529,7 +565,10 @@ class LanWindow:
         stop = threading.Event()
         self.live_input_device = device
         self.live_stop = stop
-        self.live_mic_muted.clear()
+        if self.duplex_audio.get('mic_muted') is True:
+            self.live_mic_muted.set()
+        else:
+            self.live_mic_muted.clear()
         result = SimpleQueue()
         sources = ['麦克风'] if microphone else []
         if playback:
@@ -550,7 +589,7 @@ class LanWindow:
             try:
                 message = result.get_nowait()
             except Empty:
-                self.window.after(80, poll)
+                self.poll_timer = self.window.after(80, poll)
                 return
             self.live_stop = None
             self.live_mic_muted.clear()
@@ -559,7 +598,7 @@ class LanWindow:
                 on_change()
 
         threading.Thread(target=work, daemon=True).start()
-        self.window.after(80, poll)
+        self.poll_timer = self.window.after(80, poll)
 
     def stop_live(self):
         if self.live_stop: self.live_stop.set()
@@ -582,12 +621,17 @@ class LanWindow:
                 output_device=self.selected_device(self.output, self.outputs), on_status=messages.put,
                 split=self.split, mixer=self.mixer, retry=self.retry,
             )
+            if self.duplex_audio.get('mic_muted') is True:
+                session.mic_muted.set()
+            if self.duplex_audio.get('receive_muted') is True:
+                session.receive_muted.set()
             session.start()
         except (OSError, ValueError) as error:
             self.status.set(f'无法启动实时互连：{error}')
             return
 
         self.duplex = session
+        self.playback_button.configure(text='恢复播放' if session.receive_muted.is_set() else '停止播放')
         self.status.set('正在启动实时互连…')
         on_change()
 
@@ -606,9 +650,9 @@ class LanWindow:
                 self.playback_button.configure(text='停止播放')
                 on_change()
             else:
-                self.window.after(80, poll)
+                self.poll_timer = self.window.after(80, poll)
 
-        self.window.after(80, poll)
+        self.poll_timer = self.window.after(80, poll)
 
     def stop_duplex(self):
         if self.duplex:
@@ -632,15 +676,8 @@ class LanWindow:
         self.send_path(self.out_dir / '_preview.wav')
 
     def close(self):
-        try:
-            self.out_dir.mkdir(parents=True, exist_ok=True)
-            for key, box in (('input', self.input), ('output', self.output)):
-                if box.current() >= 0:
-                    self.duplex_audio[key] = box.get()
-            settings = {'host': self.host.get().strip(), 'port': self.port.get(), 'duplex_audio': self.duplex_audio}
-            preferences.save(self.out_dir / 'lan_settings.json', settings)
-        except OSError as exc:
-            logger.warning('保存通讯设置失败：%s', exc)
+        if self.poll_timer:
+            self.window.after_cancel(self.poll_timer)
         self.stop_duplex()
         self.stop_live()
         self.stop_receive()

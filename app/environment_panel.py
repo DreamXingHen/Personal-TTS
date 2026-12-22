@@ -9,8 +9,7 @@ from environment_setup import ROOT, SetupCancelled, setup_environment, venv_stat
 from requirements_status import issues
 from app_log import LOG_DIR, configure
 
-BG, FIELD, FG, DIM, EDGE = '#0f1220', '#111525', '#e8e9f3', '#a6aec6', '#323b58'
-FONT = ('Microsoft YaHei UI', 9)
+from appearance import BG, FIELD, FG, DIM, EDGE, FONT
 
 
 class EnvironmentWindow:

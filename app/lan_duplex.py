@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -26,11 +27,34 @@ SILENCE = bytes(FRAME_BYTES)
 NETWORK_TIMEOUT = 5
 
 
-def _close_socket(sock):
+class _DuplexReader:
+    """Poll cancellation during silent handshakes without shortening the peer timeout."""
+
+    def __init__(self, sock, stopped):
+        self.sock = sock
+        self.stopped = stopped
+        self.sendall = sock.sendall
+
+    def recv(self, size):
+        deadline = time.monotonic() + NETWORK_TIMEOUT
+        while not self.stopped.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('等待对端数据超时')
+            if select.select([self.sock], [], [], min(remaining, 0.2))[0]:
+                return self.sock.recv(size)
+        raise EOFError('实时互连已停止')
+
+
+def _shutdown_socket(sock):
     try:
         sock.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass
+
+
+def _close_socket(sock):
+    _shutdown_socket(sock)
     sock.close()
 
 
@@ -161,7 +185,8 @@ def send_input_frames(conn, stop, *, microphone, device, playback, application, 
                     audio = mix_audio(audio, frame)
             if mixer:
                 voice, audio = mixer.adjust(voice, 0), mixer.adjust(audio, 1)
-            send_frame(conn, voice + audio if split else mix_audio(voice, audio))
+            if not stop.is_set():
+                send_frame(conn, voice + audio if split else mix_audio(voice, audio))
 
 
 class DuplexSession:
@@ -216,7 +241,11 @@ class DuplexSession:
         channel = self.speech
         if channel:
             channel.closed.set()
-        self._close_transport()
+        # Only the network thread closes handles. Its accept loop polls every
+        # 250 ms. Interrupt connected I/O without closing a socket in use.
+        with self.lock:
+            if self.connection is not None:
+                _shutdown_socket(self.connection)
 
     def _close_transport(self):
         with self.lock:
@@ -247,9 +276,10 @@ class DuplexSession:
                 _lan_address(peer)
                 if self.peer and peer != self.peer:
                     raise PermissionError('对方 IP 与设置不符')
-                if not authenticate_server(conn, self.secret):
+                reader = _DuplexReader(conn, self.stopped)
+                if not authenticate_server(reader, self.secret):
                     raise PermissionError('配对码错误')
-                mode = recv_frame(conn, 16)
+                mode = recv_frame(reader, 16)
                 if mode == b'ping':
                     send_frame(conn, b'ok')
                     with self.lock:
@@ -258,7 +288,7 @@ class DuplexSession:
                     continue
                 if mode != self.mode:
                     raise PermissionError('配对码或通讯模式不匹配')
-                nonce = read_exact(conn, 32)
+                nonce = read_exact(reader, 32)
                 with self.lock:
                     self.listener = None
                     listener.close()
@@ -278,11 +308,12 @@ class DuplexSession:
         conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._register_connection(conn)
         conn.connect((self.peer, self.port))
-        authenticate_client(conn, self.secret)
+        reader = _DuplexReader(conn, self.stopped)
+        authenticate_client(reader, self.secret)
         send_frame(conn, self.mode)
         nonce = secrets.token_bytes(32)
         conn.sendall(nonce)
-        if not hmac.compare_digest(read_exact(conn, 32), _server_proof(self.secret, nonce, self.split)):
+        if not hmac.compare_digest(read_exact(reader, 32), _server_proof(self.secret, nonce, self.split)):
             raise PermissionError('无法验证对方的配对码')
         return conn, self.peer
 
@@ -337,7 +368,7 @@ class DuplexSession:
             except Exception as error:
                 if not ending.is_set() and not self.stopped.is_set():
                     outgoing_error.append(error)
-                    _close_socket(conn)
+                    _shutdown_socket(conn)
 
         with open_live_output(self.output_device) as output:
             worker = threading.Thread(target=send, name='duplex-audio-send', daemon=True)
@@ -345,7 +376,7 @@ class DuplexSession:
             worker.start()
             try:
                 self.on_status(f'实时互连已配对 · {peer}')
-                play_live_frames(conn, output, self.stopped, self.receive_muted,
+                play_live_frames(_DuplexReader(conn, self.stopped), output, self.stopped, self.receive_muted,
                                  split=self.split, mixer=self.mixer)
             except (OSError, EOFError):
                 if not outgoing_error:
@@ -354,7 +385,7 @@ class DuplexSession:
                 speech.closed.set()
                 self.speech = None
                 ending.set()
-                _close_socket(conn)
-                worker.join(timeout=2)
+                _shutdown_socket(conn)
+                worker.join(timeout=NETWORK_TIMEOUT + 1)
             if outgoing_error:
                 raise outgoing_error[0]

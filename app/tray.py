@@ -1,6 +1,7 @@
 """Windows notification icon attached to Tk's existing message loop."""
 import ctypes as c
 from ctypes import wintypes as w
+from pathlib import Path
 import tkinter as tk
 
 CALLBACK = c.WINFUNCTYPE(c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM, c.c_size_t, c.c_size_t)
@@ -13,6 +14,9 @@ controls.SetWindowSubclass.argtypes = [w.HWND, CALLBACK, c.c_size_t, c.c_size_t]
 controls.RemoveWindowSubclass.argtypes = [w.HWND, CALLBACK, c.c_size_t]
 user.GetAncestor.restype = w.HWND
 user.LoadIconW.restype = w.HANDLE
+user.LoadImageW.argtypes = [w.HANDLE, w.LPCWSTR, w.UINT, c.c_int, c.c_int, w.UINT]
+user.LoadImageW.restype = w.HANDLE
+user.DestroyIcon.argtypes = [w.HANDLE]
 
 
 class Icon(c.Structure):
@@ -33,10 +37,14 @@ class Tray:
         self.taskbar = user.RegisterWindowMessageW('TaskbarCreated')
         root.update_idletasks()
         hwnd = user.GetAncestor(w.HWND(root.winfo_id()), 2)
-        self.icon = Icon(c.sizeof(Icon), hwnd, 1, 7, NOTIFY, user.LoadIconW(None, 32512), 'Personal-TTS')
         self.callback = CALLBACK(self._message)
         if not controls.SetWindowSubclass(hwnd, self.callback, 1, 0):
             raise OSError('无法绑定托盘消息')
+        path = Path(__file__).resolve().parents[1] / 'assets' / 'app.ico'
+        size = user.GetSystemMetrics(49)  # SM_CXSMICON
+        self.mark = user.LoadImageW(None, str(path), 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+        mark = self.mark or user.LoadIconW(None, 32512)
+        self.icon = Icon(c.sizeof(Icon), hwnd, 1, 7, NOTIFY, mark, 'Personal-TTS')
         self.active = self.notify(0)
 
     def notify(self, action):
@@ -69,3 +77,6 @@ class Tray:
     def close(self):
         self.notify(2)
         controls.RemoveWindowSubclass(self.icon.window, self.callback, 1)
+        if self.mark:
+            user.DestroyIcon(self.mark)
+            self.mark = None

@@ -52,3 +52,7 @@ py -3.13 -m venv .venv
 请在不含 `.venv` 的解压目录运行 `.\python\python.exe -B -E -s -m unittest discover -s tests -p test_wav_compat.py` 验证组件齐全。
 
 主程序 ZIP 包含控制面板、源码、精简便携 Python 运行环境和本地推理所需原生工具，不包含 `.venv`、模型和个人音色。Release 另附两个可选模型包：`Qwen3-TTS-0.6B-Base-GGUF.zip` 和 `X-ASR-ZH-EN-INT8.zip`。用户只需将模型解压或复制到 `models`，再在面板点击一次「自动创建 .venv」。缺少环境或模型时面板仍可正常打开，局域网通讯独立工作。
+
+## 应用图标
+
+`assets/app.svg` 是图标原稿，`assets/mark.png` 用于展示。构建启动器时请保留 `assets/app.ico`，执行 `setup/Build.ps1` 会将多尺寸图标嵌入 EXE。

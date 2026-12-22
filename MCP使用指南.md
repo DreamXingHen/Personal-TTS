@@ -84,6 +84,8 @@ LiveWatch 和 Personal-TTS 各自管理软件目录里的 `.venv`，不要互相
 
 ### 让已配对的另一台电脑播放
 
+可在「设置 → 通用与关于」选择面板启动时自动启动 TTS 模型和局域网通讯。MCP 的 `play` 可以复用面板自动建立的实时互连。独立的 `lan_*` 工具仍需按原参数提供配对码，不读取面板保存在 `out/lan_settings.json` 的明文配对码。
+
 ```json
 {"name":"play","arguments":{"text":"准备好了","target":"remote"}}
 ```

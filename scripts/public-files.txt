@@ -11,6 +11,7 @@ THIRD_PARTY.md
 app/PersonalTTS.cs
 app/app_log.py
 app/audio_tracks.py
+app/appearance.py
 app/desktop.py
 app/dictation.py
 app/dictation_panel.py
@@ -118,6 +119,9 @@ app/requirements_status.py
 app/server.py
 app/tray.py
 app/windows_input.py
+assets/app.ico
+assets/app.svg
+assets/mark.png
 requirements-tts.txt
 scripts/process_audio.cpp
 scripts/public-files.txt
